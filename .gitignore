@@ -1,0 +1,15 @@
+/build/
+/dist/
+__pycache__/
+*.pyc
+*.o
+*.exe
+*.dll
+*.pdb
+*.map
+*.rsp
+*.zip
+*.log
+/profile/
+/romfs/
+/exefs/

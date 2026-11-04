@@ -1,0 +1,36 @@
+"""Run existing core regression tests without game files or a controller."""
+import argparse
+from pathlib import Path
+import subprocess
+
+CASES={
+    'hd':('hd_rumble','test_hd'),
+    'health':('game_health','test_health'),
+    'bow':('bow_feedback','test_bow_feedback'),
+    'combat':('game_combat','test_combat'),
+    'contacts':('game_contacts','test_contacts'),
+    'results':('game_results','test_results'),
+    'glide':('glide_feedback','test_glide'),
+    'owners':('sound_owner','test_sound_owner'),
+    'vehicle':('vehicle_feedback','test_vehicle'),
+    'background':('background_mix','test_background_mix'),
+    'events':('event_haptics','test_event_haptics'),
+    'gestures':('map_gestures','test_map_gestures'),
+    'map':('game_map','test_game_map'),
+    'catalog':('audio_probe','test_audio_probe'),
+}
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--clang',required=True,type=Path)
+    p.add_argument('--out',type=Path,default=Path('build/tests'));args=p.parse_args()
+    root=Path(__file__).resolve().parent;out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
+    for name,(module,test) in CASES.items():
+        exe=out/f'test-{name}.exe'
+        subprocess.run([str(args.clang),'-O2','-Wall','-Wextra','-Werror','-DDS_DROPIN',
+                        '-I'+str(root/'src/core'),'-I'+str(root/'tests/stubs'),str(root/'src/core'/f'{module}.c'),str(root/'tests'/f'{test}.c'),'-o',str(exe)],check=True)
+        subprocess.run([str(exe)],check=True)
+        if name=='catalog':
+            for flag in ['--crlf','--bad-schema']:subprocess.run([str(exe),flag],check=True)
+    print(f'PASS: {len(CASES)} core test executables; catalog LF/CRLF/schema checks.')
+
+if __name__=='__main__':main()
