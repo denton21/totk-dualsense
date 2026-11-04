@@ -2,11 +2,11 @@
 
 **Adaptive triggers, detailed haptics, controller audio and touchpad map gestures for TotK PC Recomp.**
 
-[Download beta](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.1) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
+[Download beta](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.2) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
 
 A standalone Windows DLL mod for [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp). Extract next to the original `totk.exe` and launch the game normally. No replacement game executable or external controller app is required.
 
-> **Compatibility-limited beta.** Only the exact executable fingerprint below is supported. DLL loading, hook installation and USB output have been verified; a complete in-game and physical regression pass after the DLL migration is still pending. Different builds with the same version number may be incompatible.
+> **Beta.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. A full in-game and physical regression pass after the DLL migration is still pending.
 
 ## Features
 
@@ -27,25 +27,19 @@ Accepted tuning is retained: footsteps **0.50**, atmospheric wind **0.04**, spea
 ## Compatibility
 
 - Windows x64, USB DualSense. Bluetooth and DualSense Edge have not been validated.
-- Tested: TotK PC Recomp **0.3.1**, runtime commit `ab1dee5bdb9089399b2000880eaa8f702a846f89`, game **1.4.3**, SDL **3.4.18**.
-- Required original `totk.exe` SHA-256:
+- Game **1.4.3** with a compatible TotK PC Recomp runtime. The current ABI profile was generated from runtime **0.3.1**, commit `ab1dee5bdb9089399b2000880eaa8f702a846f89`; tested SDL **3.4.18**.
+- A COFF symbol table in `totk.exe`, as supplied by the tested setup build. Stripped executables are currently unsupported; no map or PDB file is needed.
+- The mod finds functions and globals by name, then validates 40 code/data profiles. Calls, global references, constants and structure-access instructions are checked; link-dependent displacements are normalized. Checks run once at startup, outside PCM generation and the game loop.
+- Tested on the original executable and an independently relinked executable with a different SHA-256 and changed addresses for all 40 primary symbols. Benign metadata/resource/debug differences are not a whole-file rejection reason.
 
-```text
-fcf9acd58d940c6c70a0ade0c77075470267ee24ccd9170757a2b360e23d5aeb
-```
+This does not promise support for every runtime, compiler configuration or game version. Changed function code/ABI, missing or ambiguous symbols and unsupported guest versions are rejected before hooks are installed. The log names the failing symbol or reference. Additional runtime ABIs need their own reviewed profiles; disabling validation is not required or supported.
 
-Check it in PowerShell from the game directory:
-
-```powershell
-Get-FileHash .\totk.exe -Algorithm SHA256
-```
-
-Unsupported executables are rejected before game hooks are installed; the game can continue without the mod. This project does not supply a game executable.
+The `reference_sha256` in `compatibility.json` records the provenance of the profile generator's input. It is **not** a runtime whitelist or an installation requirement. This project does not supply a game executable.
 
 ## Install
 
 1. Close the game and check compatibility above.
-2. Download **`Zelda-DualSense-Mod-3.3.0-beta.1.zip`** from [Releases](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.1). The automatic **Source code** archives are for developers.
+2. Download **`Zelda-DualSense-Mod-3.3.0-beta.2.zip`** from [Releases](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.2). The automatic **Source code** archives are for developers.
 3. Extract the mod ZIP into the directory containing `totk.exe`:
 
 ```text
@@ -61,7 +55,7 @@ game/
 ```
 
 4. Connect DualSense by USB and run your usual game shortcut.
-5. Check `ZeldaDualSense/ZeldaDualSense.log` for `ACTIVE: stock exe verified; 12 game hooks + 2 SDL import hooks.` Controller detection, catalog loading and USB output are reported separately in the game's log.
+5. Check `ZeldaDualSense/ZeldaDualSense.log` for `ACTIVE: symbols and ABI verified; 12 game hooks + 2 SDL import hooks.` Controller detection, catalog loading and USB output are reported separately in the game's log.
 
 Installation does not require changing `totk.exe`, `SDL3.dll`, `totk.ini` or saves. If another mod supplies `version.dll`, do not overwrite it: proxy chaining is not implemented. If you used an older executable with embedded DualSense code, restore your own original executable first.
 
@@ -86,13 +80,13 @@ Close the game and set `Enabled=0` to disable hooks, or rename `version.dll` to 
 
 ## Build and tests
 
-Requires Python 3, LLVM/runtime headers from TotK Setup 0.3.1, and your own verified executable with its matching `totk.map` and generated headers. Translated game object files are not linked into the mod. The local map supplies native function addresses for the pinned compatibility profile.
+Requires Python 3 and LLVM/runtime headers from TotK Setup 0.3.1. Building the DLL no longer requires a game executable, game dump, map or generated game headers. The reviewed ABI fingerprints are included as hashes and relocation metadata; translated game instructions or object files are not linked into the mod.
 
 ```powershell
-python build.py --setup "path\TotK-Setup-0.3.1-windows" --game "path\original\totk.exe" --map "path\temp\Zelda-...\build\totk.map" --out "build"
+python build.py --setup "path\TotK-Setup-0.3.1-windows" --out "build"
 ```
 
-Result: `build/release/version.dll` and `build/release/ZeldaDualSense/`. Unknown executable fingerprints are refused at build time too. Core tests require no game dump or controller:
+Result: `build/release/version.dll` and `build/release/ZeldaDualSense/`. Core and compatibility-parser tests require no game dump or controller:
 
 ```powershell
 python test.py --clang "path\llvm\bin\clang.exe" --out "build\tests"

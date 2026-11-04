@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 
 CASES={
     'hd':('hd_rumble','test_hd'),
@@ -32,5 +33,6 @@ def main():
         if name=='catalog':
             for flag in ['--crlf','--bad-schema']:subprocess.run([str(exe),flag],check=True)
     print(f'PASS: {len(CASES)} core test executables; catalog LF/CRLF/schema checks.')
+    subprocess.run([sys.executable,str(root/'tests/test_compatibility.py'),'--clang',str(args.clang),'--out',str(out/'compatibility')],check=True)
 
 if __name__=='__main__':main()

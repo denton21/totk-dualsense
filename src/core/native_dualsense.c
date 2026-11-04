@@ -6,7 +6,7 @@
 #include <math.h>
 #include "host.h"
 #include "cfg.h"
-#include "layout.h"
+#include "guest_layout.h"
 #include "native_dualsense.h"
 #include "bow_state.h"
 #include "game_health.h"

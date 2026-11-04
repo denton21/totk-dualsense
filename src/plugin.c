@@ -1,6 +1,5 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <bcrypt.h>
 #include <stdio.h>
 #include <math.h>
 #include "host.h"
@@ -37,22 +36,6 @@ double cfg_double(const char *name){
     if(!strcmp(name,"TOTK_RUMBLE_STRENGTH"))return atof(strength);
     if(!strcmp(name,"TOTK_RUMBLE_CURVE"))return atof(curve);
     typedef double (*Fn)(const char *);return ((Fn)(base+RVA_cfg_double))(name);
-}
-
-static int verify_exe(void){
-    wchar_t path[MAX_PATH];DWORD length=GetModuleFileNameW(NULL,path,MAX_PATH);
-    if(!length || length>=MAX_PATH)return 0;
-    FILE *f=_wfopen(path,L"rb");if(!f)return 0;
-    BCRYPT_ALG_HANDLE algorithm=NULL;BCRYPT_HASH_HANDLE hash=NULL;unsigned char actual[32],buffer[65536];
-    int ok=BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,NULL,0)>=0;
-    if(ok)ok=BCryptCreateHash(algorithm,&hash,NULL,0,NULL,0,0)>=0;
-    size_t n;
-    while(ok && (n=fread(buffer,1,sizeof buffer,f)))ok=BCryptHashData(hash,buffer,(ULONG)n,0)>=0;
-    if(ferror(f))ok=0;
-    if(ok)ok=BCryptFinishHash(hash,actual,sizeof actual,0)>=0 && !memcmp(actual,stock_hash,32);
-    if(hash)BCryptDestroyHash(hash);
-    if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0);
-    fclose(f);return ok;
 }
 
 typedef void (*Poll)(uint64_t *,int32_t *,int32_t *,int32_t *,int32_t *);
@@ -150,7 +133,11 @@ __declspec(dllexport) void ZeldaDualSense_Initialize(void){
     FILE *f=_wfopen(log_path,L"w");if(f){fputs("Zelda DualSense " MOD_VERSION " standalone loader\n",f);fclose(f);}
     wcscpy(slash+1,L"ZeldaDualSense.ini");
     if(!GetPrivateProfileIntW(L"Mod",L"Enabled",1,ini)){log_message("Disabled in ZeldaDualSense.ini. No hooks installed.");return;}
-    if(!verify_exe()){log_message("Unsupported totk.exe. No hooks installed. Expected SHA256 " STOCK_SHA);return;}
+    wchar_t executable[MAX_PATH];DWORD length=GetModuleFileNameW(NULL,executable,MAX_PATH);
+    if(!length || length>=MAX_PATH){log_message("Cannot read executable path. No hooks installed.");return;}
+    char reason[256];
+    if(!ds_compat_resolve(executable,(uintptr_t)GetModuleHandleW(NULL),reason,sizeof reason)){log_message(reason);return;}
+    log_message(reason);
     base=(uintptr_t)GetModuleHandleW(NULL);ds_bind_host(base);
     // GetPrivateProfileStringW avoids depending on the user's ANSI code page for the mod path.
     wchar_t value[32];
@@ -177,7 +164,7 @@ __declspec(dllexport) void ZeldaDualSense_Initialize(void){
     for(;patched<(int)(sizeof imports/sizeof imports[0]);patched++)if(!swap_import(&imports[patched],1))goto rollback;
     if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)goto rollback;
     InterlockedExchange(&active,1);
-    log_message("ACTIVE: stock exe verified; 12 game hooks + 2 SDL import hooks. No executable or SDL file replaced.");
+    log_message("ACTIVE: symbols and ABI verified; 12 game hooks + 2 SDL import hooks. No executable or SDL file replaced.");
     return;
 rollback:
     while(patched>0)swap_import(&imports[--patched],0);
