@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from make_profile import emit
 
-VERSION = '3.3.0-beta.3'
+VERSION = '4.0.0'
 MODULES = ['native_dualsense','hd_rumble','bow_feedback','game_combat','game_contacts','game_results',
            'glide_feedback','sound_owner','vehicle_feedback','background_mix','event_haptics','audio_probe',
            'map_gestures','game_map','game_health','audio_mixer']

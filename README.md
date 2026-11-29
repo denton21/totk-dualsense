@@ -2,11 +2,11 @@
 
 **Adaptive triggers, detailed haptics, controller audio and touchpad map gestures for TotK PC Recomp.**
 
-[Download beta](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.3) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
+[Download 4.0](https://github.com/denton21/totk-dualsense/releases/tag/v4.0.0) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
 
 A standalone Windows DLL mod for [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp). Extract next to the original `totk.exe` and launch the game normally. No replacement game executable or external controller app is required.
 
-> **Beta.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. Runtime 0.5.1 sound and haptic output are confirmed in game; broader feature regression is ongoing.
+> **Release 4.0.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. Runtime 0.5.1 sound and haptic output are confirmed in game; broader feature regression is ongoing.
 
 ## Features
 
@@ -40,7 +40,7 @@ The `reference_sha256` in `compatibility.json` records the provenance of the pro
 ## Install
 
 1. Close the game and check compatibility above.
-2. Download a ZIP built for the same runtime as the target install from [Releases](https://github.com/denton21/totk-dualsense/releases). Beta.3 targets runtime 0.5.1; beta.2 targets runtime 0.3.1. The automatic **Source code** archives are for developers.
+2. Download a ZIP built for the same runtime as the target install from [Releases](https://github.com/denton21/totk-dualsense/releases). Release 4.0 targets runtime 0.5.1; beta.2 targets runtime 0.3.1. The automatic **Source code** archives are for developers.
 3. Extract the mod ZIP into the directory containing `totk.exe`:
 
 ```text

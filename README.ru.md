@@ -1,6 +1,6 @@
-# Zelda DualSense — standalone mod 3.3.0-beta.3
+# Zelda DualSense — standalone mod 4.0
 
-[English](README.md) · [Скачать бета-версию](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.3)
+[English](README.md) · [Скачать версию 4.0](https://github.com/denton21/totk-dualsense/releases/tag/v4.0.0)
 
 Отдельный нативный мод для Windows-сборки [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp). Подключает DualSense по USB при обычном запуске игры. Файл `totk.exe` остаётся оригинальным.
 
@@ -27,7 +27,7 @@
 ## Установка
 
 1. Закрой игру. Убедись, что это TotK 1.4.3 с подходящим runtime и оригинальным exe без прежней встроенной интеграции DualSense.
-2. Скачай архив для той же версии runtime, что и игра, и распакуй его рядом с `totk.exe`, сохранив структуру ниже. Beta.3 рассчитана на runtime 0.5.1, beta.2 — на 0.3.1. Исходные архивы **Source code** не предназначены для установки.
+2. Скачай архив для той же версии runtime, что и игра, и распакуй его рядом с `totk.exe`, сохранив структуру ниже. Версия 4.0 рассчитана на runtime 0.5.1, beta.2 — на 0.3.1. Исходные архивы **Source code** не предназначены для установки.
 
 ```text
 папка игры/
