@@ -73,6 +73,57 @@ static BOOL IsCodePadding(LPBYTE pInst, UINT size)
     return TRUE;
 }
 
+#if defined(_M_X64) || defined(__x86_64__)
+static BOOL DecodeVexMove(LPBYTE pInst, UINT *length)
+{
+    UINT prefixSize;
+    UINT8 opcode;
+    if (pInst[0] == 0xC5)
+    {
+        prefixSize = 2;
+        opcode = pInst[2];
+    }
+    else if (pInst[0] == 0xC4 && (pInst[1] & 0x1F) == 1)
+    {
+        prefixSize = 3;
+        opcode = pInst[3];
+    }
+    else
+    {
+        return FALSE;
+    }
+
+    if (opcode != 0x28 && opcode != 0x29 && opcode != 0x6F && opcode != 0x7F)
+        return FALSE;
+
+    UINT8 modrm = pInst[prefixSize + 1];
+    UINT mod = modrm >> 6;
+    UINT rm = modrm & 7;
+    UINT size = prefixSize + 2;
+    if (mod != 3 && rm == 4)
+    {
+        UINT8 sib = pInst[size++];
+        if (mod == 0 && (sib & 7) == 5)
+            return FALSE;
+    }
+    else if (mod == 0 && rm == 5)
+    {
+        return FALSE;
+    }
+
+    if (mod == 1)
+        size++;
+    else if (mod == 2)
+        size += 4;
+
+    if (size > 15)
+        return FALSE;
+
+    *length = size;
+    return TRUE;
+}
+#endif
+
 //-------------------------------------------------------------------------
 BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 {
@@ -126,10 +177,51 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
         ULONG_PTR pNewInst = (ULONG_PTR)ct->pTrampoline + newPos;
 
         copySize = HDE_DISASM((LPVOID)pOldInst, &hs);
-        // Once the relative-jump prefix is complete, this instruction is not copied or relocated.
-        // An AVX instruction at that boundary is valid even though HDE64 cannot decode it.
-        if ((hs.flags & F_ERROR) && oldPos < sizeof(JMP_REL))
+        if (hs.flags & F_ERROR)
+        {
+#if defined(_M_X64) || defined(__x86_64__)
+            if (*(LPBYTE)pOldInst != 0xC4 && *(LPBYTE)pOldInst != 0xC5)
+                return FALSE;
+
+            if (pOldInst < jmpDest)
+                return FALSE;
+
+            if (oldPos < sizeof(JMP_REL))
+            {
+                if (!DecodeVexMove((LPBYTE)pOldInst, &copySize)
+                    || (newPos + copySize) > TRAMPOLINE_MAX_SIZE
+                    || ct->nIP >= ARRAYSIZE(ct->oldIPs))
+                {
+                    return FALSE;
+                }
+
+                ct->oldIPs[ct->nIP] = oldPos;
+                ct->newIPs[ct->nIP] = newPos;
+                ct->nIP++;
+                memcpy((LPBYTE)ct->pTrampoline + newPos, (LPVOID)pOldInst, copySize);
+                newPos += copySize;
+                oldPos += copySize;
+                continue;
+            }
+
+            jmp.address = pOldInst;
+#else
             return FALSE;
+#endif
+            if ((newPos + sizeof(jmp)) > TRAMPOLINE_MAX_SIZE
+                || ct->nIP >= ARRAYSIZE(ct->oldIPs))
+            {
+                return FALSE;
+            }
+
+            ct->oldIPs[ct->nIP] = oldPos;
+            ct->newIPs[ct->nIP] = newPos;
+            ct->nIP++;
+            memcpy((LPBYTE)ct->pTrampoline + newPos, &jmp, sizeof(jmp));
+            newPos += sizeof(jmp);
+            finished = TRUE;
+            break;
+        }
 
         pCopySrc = (LPVOID)pOldInst;
         if (oldPos >= sizeof(JMP_REL))

@@ -151,7 +151,9 @@ __declspec(dllexport) void ZeldaDualSense_Initialize(void){
     struct {uintptr_t rva;void *replacement;void **original;} hooks[]={
 #define HOOK(name,replacement,original) {RVA_##name,(void *)replacement,(void **)&original}
         HOOK(poll_merged,poll,original_poll),HOOK(input_rumble,rumble,original_rumble),HOOK(play,play,original_play),
-        HOOK(ov_vib_permit,permit,original_permit),HOOK(audio_mixer_render,render,original_render),HOOK(plat_exit,exit_game,original_exit),
+        HOOK(ov_vib_permit,permit,original_permit),
+        HOOK(audio_mixer_render,render,original_render),
+        HOOK(plat_exit,exit_game,original_exit),
         HOOK(f_7001b7b808,charge,original_charge),HOOK(f_7002154790,map,original_map),HOOK(f_70020c7e10,notice,original_notice),
         HOOK(f_70023f96e0,glide_enter,original_glide_enter),HOOK(f_70023f9984,glide_tick,original_glide_tick),HOOK(f_70023fa4e0,glide_exit,original_glide_exit)
 #undef HOOK

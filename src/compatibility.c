@@ -57,6 +57,16 @@ static int has_address(const View *v,uint32_t name,uint32_t rva){
     for(uint32_t node=v->heads[name];node;node=v->addresses[node-1].next)if(v->addresses[node-1].rva==rva)return 1;
     return 0;
 }
+static int resolve_profile_symbol(const View *v,uint32_t name,uint32_t *rva){
+    if(v->counts[name]==1){*rva=v->addresses[v->heads[name]-1].rva;return 1;}
+    if(name==DS_SYM_g_menu && v->counts[DS_SYM_g_block]==1){
+        uint32_t block=v->addresses[v->heads[DS_SYM_g_block]-1].rva;
+        if(block>=sizeof(uint32_t) && has_address(v,name,block-sizeof(uint32_t))){
+            *rva=block-sizeof(uint32_t);return 1;
+        }
+    }
+    return 0;
+}
 static int digest(View *v,const void *data,uint32_t size,unsigned char out[32]){
     BCRYPT_HASH_HANDLE hash=NULL;
     if(BCryptCreateHash(v->sha,&hash,NULL,0,NULL,0,0)<0)return 0;
@@ -151,8 +161,7 @@ int ds_compat_resolve(const wchar_t *path,uintptr_t image,char *reason,size_t ca
     uint32_t largest=0;
     for(unsigned i=0;i<DS_PRIMARY_COUNT;i++){
         const DsProfile *p=&ds_profiles[i];
-        if(v.counts[p->symbol]!=1){snprintf(reason,capacity,"Required symbol missing or ambiguous: %s",ds_names[p->symbol]);goto done;}
-        resolved[i]=v.addresses[v.heads[p->symbol]-1].rva;
+        if(!resolve_profile_symbol(&v,p->symbol,&resolved[i])){snprintf(reason,capacity,"Required symbol missing or ambiguous: %s",ds_names[p->symbol]);goto done;}
         const IMAGE_SECTION_HEADER *s=section(&v,resolved[i],p->size);
         if(!s || !(s->Characteristics&IMAGE_SCN_MEM_READ) ||
            (p->kind==1 && !(s->Characteristics&IMAGE_SCN_MEM_EXECUTE)) ||

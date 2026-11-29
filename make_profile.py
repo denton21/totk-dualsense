@@ -13,11 +13,22 @@ import subprocess
 from pe_profile import PE
 
 REFERENCE_SHA='fcf9acd58d940c6c70a0ade0c77075470267ee24ccd9170757a2b360e23d5aeb'
+REFERENCE_RUNTIME='ab1dee5bdb9089399b2000880eaa8f702a846f89'
 DATA={'pad':8,'g_block':4,'g_menu':4,'vib_allowed':4,'rt_game_version':4}
 
-def generate(exe,llvm,names):
+def profile_symbol(pe,name):
+    entries=pe.symbols.get(name,set())
+    if len(entries)==1:return next(iter(entries))
+    if name=='g_menu':
+        # Recomp 0.5.1 adds a second game-state symbol with this name. The runtime
+        # menu latch is the word immediately before the unique g_block symbol.
+        candidate=pe.symbol('g_block')-4
+        if candidate in entries:return candidate
+    raise ValueError(f'Expected one reviewed symbol {name}, found {len(entries)}')
+
+def generate(exe,llvm,names,reference_sha=REFERENCE_SHA,runtime_commit=REFERENCE_RUNTIME):
     pe=PE(exe)
-    if hashlib.sha256(pe.data).hexdigest()!=REFERENCE_SHA:raise ValueError('Reference profile generation requires the reviewed original executable')
+    if hashlib.sha256(pe.data).hexdigest()!=reference_sha:raise ValueError('Reference executable SHA-256 does not match --reference-sha256')
     if int.from_bytes(pe.read(pe.symbol('rt_game_version'),4),'little')!=143:raise ValueError('Wrong guest version')
     functions=[name for name in names if name not in DATA]
     command=[str(llvm/'llvm-objdump.exe'),'-d','--x86-asm-syntax=intel','--disassemble-symbols='+','.join(functions),str(exe)]
@@ -44,7 +55,7 @@ def generate(exe,llvm,names):
         return name_id(entries[0][0]),addend
     profiles=[]
     for name in names:
-        rva=pe.symbol(name)
+        rva=profile_symbol(pe,name)
         if name in DATA:
             profiles.append({'name':name,'size':DATA[name],'kind':'constant' if name=='rt_game_version' else 'data'})
             continue
@@ -91,7 +102,7 @@ def generate(exe,llvm,names):
             refs.append(ref)
         if covered!=length:raise ValueError(f'Incomplete function {name}: {covered}/{length}')
         profiles.append({'name':name,'size':length,'kind':'function','hash':hashlib.sha256(code).hexdigest(),'refs':refs})
-    return {'schema':1,'runtime_commit':'ab1dee5bdb9089399b2000880eaa8f702a846f89','guest_version':143,
+    return {'schema':1,'runtime_commit':runtime_commit,'guest_version':143,
             'reference_sha256':REFERENCE_SHA,'names':all_names,'profiles':profiles}
 
 def emit(profile,out):
@@ -118,8 +129,10 @@ def emit(profile,out):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--reference',required=True,type=Path);p.add_argument('--llvm',required=True,type=Path)
+    p.add_argument('--reference-sha256',default=REFERENCE_SHA);p.add_argument('--runtime-commit',default=REFERENCE_RUNTIME)
     p.add_argument('--old-header',required=True,type=Path);p.add_argument('--out',required=True,type=Path);a=p.parse_args()
-    names=re.findall(r'#define RVA_(\w+) ',a.old_header.read_text())+['audio_mixer_open','rt_game_version']
-    profile=generate(a.reference,a.llvm,names)
+    names=re.findall(r'#define RVA_(\w+) ',a.old_header.read_text())
+    names.extend(name for name in ['audio_mixer_open','rt_game_version'] if name not in names)
+    profile=generate(a.reference,a.llvm,names,a.reference_sha256,a.runtime_commit)
     a.out.write_text(json.dumps(profile,indent=2)+'\n',encoding='utf-8')
     print(f'Generated {len(profile["profiles"])} ABI profiles, {len(profile["names"])} referenced symbol names.')

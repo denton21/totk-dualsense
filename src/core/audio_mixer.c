@@ -35,6 +35,11 @@
 
 #define MAX_FRAME 1024
 #define RING_FRAMES 16384            // stereo frames, about 340 ms at 48 kHz
+#ifdef DS_RUNTIME_051
+#define OUT_MAX 6
+#else
+#define OUT_MAX 2
+#endif
 #define QUEUE_SLACK_MS 40            // queued audio above the target plus the device's request that ring_pull skips
 #define STALL_MS 50                  // the device took nothing this long (at least 4 periods): the timer paces
 #define SPLITTER_UNUSED 0xffffffffu
@@ -53,7 +58,12 @@ typedef struct Mixer {
     int *offset;                                   // first mix buffer of each mix id
     SplitInfo *split; int nsplit; SplitDest *dest; int ndest;
     SDL_AudioStream *stream; int device_ok, rate;
-    float ring[RING_FRAMES * 2];
+#ifdef DS_RUNTIME_051
+    SDL_AudioDeviceID open_id, failed_id;
+    PlatThread *worker; PlatEvent wake;
+    _Atomic int worker_quit; unsigned watch_ver; int channels;
+#endif
+    float ring[RING_FRAMES * OUT_MAX];
     _Atomic uint64_t wr, rd, underruns, overruns, missing_frames, callback_frames, callback_nonzero, skipped_frames;
     _Atomic int playing; int ready;                // ready: the callback's own state
     int target, period;                            // output target and device period, frames (output_open)
@@ -63,12 +73,21 @@ typedef struct Mixer {
     EffectState *effect; int *effect_order; unsigned effect_reported;
     uint64_t *sink_address; uint32_t *sink_size, *sink_offset, *sink_old, *sink_written;
     unsigned reported;                             // one-time reports
-    float voice_scratch[6][MAX_FRAME], filter_scratch[MAX_FRAME], output_scratch[MAX_FRAME * 2];
+    float voice_scratch[6][MAX_FRAME], filter_scratch[MAX_FRAME], output_scratch[MAX_FRAME * OUT_MAX];
     double level_sum, level_peak; uint64_t level_count, level_frames; int first_sound_logged;
     int prefill;                                   // render blocks
 } Mixer;
 
 static _Atomic float device_volume = 1.0f;
+
+static int output_channels(const Mixer *m) {
+#ifdef DS_RUNTIME_051
+    return m->channels >= 2 && m->channels <= OUT_MAX ? m->channels : 2;
+#else
+    (void)m;
+    return 2;
+#endif
+}
 
 // TOTK_VOLUME: the player's volume in percent (0..100) on top of the game's own; a live setting (the
 // menu), parsed again when cfg_version changes. Render thread only.
@@ -139,11 +158,12 @@ static void ring_pull(Mixer *m, float *out, uint32_t frames) {
         have = keep;
     }
     uint32_t n = frames < have ? frames : (uint32_t)have;
+    int channels = output_channels(m);
     uint64_t nonzero = 0;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t k = (rd + i) % RING_FRAMES;
-        out[2 * i] = m->ring[2 * k];
-        out[2 * i + 1] = m->ring[2 * k + 1];
+        out[2 * i] = m->ring[channels * k];
+        out[2 * i + 1] = m->ring[channels * k + 1];
         if (out[2 * i] != 0 || out[2 * i + 1] != 0) nonzero++;
     }
     atomic_fetch_add(&m->callback_nonzero, nonzero);
@@ -220,6 +240,7 @@ int64_t audio_mixer_pace_ns(AudioRenderer *r, uint64_t now) {
 
 // Render thread only.
 static void output_push(Mixer *m, const float *lr, int frames) {
+    int channels = output_channels(m);
     uint64_t wr = atomic_load(&m->wr), rd = atomic_load_explicit(&m->rd, memory_order_acquire);
     if (m->device_ok && wr + (uint64_t)frames - rd > RING_FRAMES) {   // device stalled: drop this frame
         atomic_fetch_add(&m->overruns, 1);
@@ -227,8 +248,9 @@ static void output_push(Mixer *m, const float *lr, int frames) {
     }
     for (int i = 0; i < frames; i++) {
         uint64_t k = (wr + (uint64_t)i) % RING_FRAMES;
-        m->ring[2 * k] = lr[2 * i];
-        m->ring[2 * k + 1] = lr[2 * i + 1];
+        m->ring[channels * k] = lr[2 * i];
+        m->ring[channels * k + 1] = lr[2 * i + 1];
+        for (int c = 2; c < channels; c++) m->ring[channels * k + c] = 0;
     }
     atomic_store_explicit(&m->wr, wr + (uint64_t)frames, memory_order_release);
     if (!m->device_ok) atomic_store(&m->rd, wr + (uint64_t)frames);   // no device: the ring only keeps the latest frames

@@ -2,11 +2,11 @@
 
 **Adaptive triggers, detailed haptics, controller audio and touchpad map gestures for TotK PC Recomp.**
 
-[Download beta](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.2) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
+[Download beta](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.3) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
 
 A standalone Windows DLL mod for [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp). Extract next to the original `totk.exe` and launch the game normally. No replacement game executable or external controller app is required.
 
-> **Beta.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. A full in-game and physical regression pass after the DLL migration is still pending.
+> **Beta.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. Runtime 0.5.1 sound and haptic output are confirmed in game; broader feature regression is ongoing.
 
 ## Features
 
@@ -20,14 +20,15 @@ A standalone Windows DLL mod for [TotK PC Recomp](https://github.com/valentderah
 | Map gestures | Touchpad drag, one zoom step per pinch gesture, double tap to recenter |
 | Paraglider layer | Confirmed flight action and measured player movement |
 
-There are 12 game hooks and two SDL import hooks. Each connection can provide many events; this is not the number of effects. The mod also reads relevant game structures. Sounds are decoded from your own installation: the TSV contains recognition fingerprints, not game audio recordings.
+Runtime 0.3.1 and 0.5.1 use 12 game hooks plus two SDL import hooks. The 0.5.1 build matches its expanded mixer layout and six-channel output ring. Each connection can provide many events; this is not the number of effects. The mod also reads relevant game structures. Sounds are decoded from your own installation: the TSV contains recognition fingerprints, not game audio recordings.
 
 Accepted tuning is retained: footsteps **0.50**, atmospheric wind **0.04**, speaker volume **100**. The 3.3 core doubles the continuous glider layer, maintains continuous waveform phases, and ducks flight/engine background feedback during damage and successful parries. Expanded vehicle, elemental and five-sage stages remain development work.
 
 ## Compatibility
 
 - Windows x64, USB DualSense. Bluetooth and DualSense Edge have not been validated.
-- Game **1.4.3** with a compatible TotK PC Recomp runtime. The current ABI profile was generated from runtime **0.3.1**, commit `ab1dee5bdb9089399b2000880eaa8f702a846f89`; tested SDL **3.4.18**.
+- Game **1.4.3** with a compatible TotK PC Recomp runtime. This source tree has separate reviewed ABI profiles for runtime **0.3.1** (`ab1dee5bdb9089399b2000880eaa8f702a846f89`) and **0.5.1** (`889da4e742729f9d810d0e6cafd20884b11e566b`); build with the profile matching the setup used for the target install. SDL **3.4.18** was tested on 0.3.1.
+- Runtime **0.5.1** has a separate mixer layout in the mod build, including its device worker and six-channel output ring.
 - A COFF symbol table in `totk.exe`, as supplied by the tested setup build. Stripped executables are currently unsupported; no map or PDB file is needed.
 - The mod finds functions and globals by name, then validates 40 code/data profiles. Calls, global references, constants and structure-access instructions are checked; link-dependent displacements are normalized. Checks run once at startup, outside PCM generation and the game loop.
 - Tested on the original executable and an independently relinked executable with a different SHA-256 and changed addresses for all 40 primary symbols. Benign metadata/resource/debug differences are not a whole-file rejection reason.
@@ -39,7 +40,7 @@ The `reference_sha256` in `compatibility.json` records the provenance of the pro
 ## Install
 
 1. Close the game and check compatibility above.
-2. Download **`Zelda-DualSense-Mod-3.3.0-beta.2.zip`** from [Releases](https://github.com/denton21/totk-dualsense/releases/tag/v3.3.0-beta.2). The automatic **Source code** archives are for developers.
+2. Download a ZIP built for the same runtime as the target install from [Releases](https://github.com/denton21/totk-dualsense/releases). Beta.3 targets runtime 0.5.1; beta.2 targets runtime 0.3.1. The automatic **Source code** archives are for developers.
 3. Extract the mod ZIP into the directory containing `totk.exe`:
 
 ```text
@@ -55,7 +56,7 @@ game/
 ```
 
 4. Connect DualSense by USB and run your usual game shortcut.
-5. Check `ZeldaDualSense/ZeldaDualSense.log` for `ACTIVE: symbols and ABI verified; 12 game hooks + 2 SDL import hooks.` Controller detection, catalog loading and USB output are reported separately in the game's log.
+5. Check `ZeldaDualSense/ZeldaDualSense.log` for `ACTIVE` and 12 game hooks. Controller detection, catalog loading, speaker audio and USB output are reported separately in the game's log.
 
 Installation does not require changing `totk.exe`, `SDL3.dll`, `totk.ini` or saves. If another mod supplies `version.dll`, do not overwrite it: proxy chaining is not implemented. If you used an older executable with embedded DualSense code, restore your own original executable first.
 
@@ -80,10 +81,11 @@ Close the game and set `Enabled=0` to disable hooks, or rename `version.dll` to 
 
 ## Build and tests
 
-Requires Python 3 and LLVM/runtime headers from TotK Setup 0.3.1. Building the DLL no longer requires a game executable, game dump, map or generated game headers. The reviewed ABI fingerprints are included as hashes and relocation metadata; translated game instructions or object files are not linked into the mod.
+Requires Python 3 and LLVM/runtime headers from the TotK Setup version matching the selected profile. Building the DLL no longer requires a game dump, map or generated game headers. The reviewed ABI fingerprints are included as hashes and relocation metadata; translated game instructions or object files are not linked into the mod.
 
 ```powershell
 python build.py --setup "path\TotK-Setup-0.3.1-windows" --out "build"
+python build.py --setup "path\TotK-Setup-0.5.1-windows" --profile compatibility-0.5.1.json --out "build-0.5.1"
 ```
 
 Result: `build/release/version.dll` and `build/release/ZeldaDualSense/`. Core and compatibility-parser tests require no game dump or controller:

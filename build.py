@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from make_profile import emit
 
-VERSION = '3.3.0-beta.2'
+VERSION = '3.3.0-beta.3'
 MODULES = ['native_dualsense','hd_rumble','bow_feedback','game_combat','game_contacts','game_results',
            'glide_feedback','sound_owner','vehicle_feedback','background_mix','event_haptics','audio_probe',
            'map_gestures','game_map','game_health','audio_mixer']
@@ -23,13 +23,16 @@ def main():
     p.add_argument('--setup',required=True,type=Path)
     p.add_argument('--game',type=Path,help='Legacy argument; no game executable is needed to build the DLL')
     p.add_argument('--map',type=Path,help='Legacy argument; native addresses are resolved at runtime')
+    p.add_argument('--profile',type=Path,default=Path('compatibility.json'),help='Reviewed runtime ABI profile JSON')
     p.add_argument('--out',required=True,type=Path)
     a=p.parse_args();root=Path(__file__).resolve().parent;setup=a.setup.resolve();out=a.out.resolve()
     out.mkdir(parents=True,exist_ok=True);obj=out/'obj';obj.mkdir(exist_ok=True)
     gen=out/'generated';gen.mkdir(exist_ok=True)
     release=out/'release';assets=release/'ZeldaDualSense';assets.mkdir(parents=True,exist_ok=True)
     clang=setup/'llvm/bin/clang.exe';nm=setup/'llvm/bin/llvm-nm.exe'
-    profile=json.loads((root/'compatibility.json').read_text(encoding='utf-8'))
+    profile_path=a.profile if a.profile.is_absolute() else root/a.profile
+    profile=json.loads(profile_path.read_text(encoding='utf-8'))
+    runtime_051=profile.get('runtime_commit')=='889da4e742729f9d810d0e6cafd20884b11e566b'
     primary={entry['name'] for entry in profile['profiles']}
     emit(profile,gen/'host_profile.h')
     with (gen/'host_profile.h').open('a',encoding='ascii') as header:header.write('#define MOD_VERSION "'+VERSION+'"\n')
@@ -37,6 +40,7 @@ def main():
            '-ffile-prefix-map='+str(root)+'=.','-ffile-prefix-map='+str(setup)+'=TotK-Setup',
            '-D_WIN32_WINNT=0x0A00','-DRT_CPU_LEVEL=3','-DDS_DROPIN',
            *['-I'+str(d) for d in [root/'src',root/'src/core',gen,setup/'runtime',setup/'runtime/deps/include',root/'third_party/minhook/include']]]
+    if runtime_051:flags.append('-DDS_RUNTIME_051')
     objects=[]
     for name in MODULES:
         target=obj/(name+'.o');run([clang,*flags,'-c',root/'src/core'/f'{name}.c','-o',target]);objects.append(target)
