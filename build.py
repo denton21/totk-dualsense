@@ -6,12 +6,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import zipfile
 from make_profile import emit
 
-VERSION = '4.0.0'
+VERSION = '5.0.0-rc.1'
 MODULES = ['native_dualsense','hd_rumble','bow_feedback','game_combat','game_contacts','game_results',
-           'glide_feedback','sound_owner','vehicle_feedback','background_mix','event_haptics','audio_probe',
-           'map_gestures','game_map','game_health','audio_mixer']
+           'glide_feedback','sound_owner','vehicle_feedback','event_haptics','audio_probe',
+           'map_gestures','game_map','game_health','hp_light','heal_feedback','heartbeat','effect_report','limiter','haptic_mix','audio_mixer']
 HOOKS = ['poll_merged','input_rumble','play','ov_vib_permit','audio_mixer_render','plat_exit',
          'f_7001b7b808','f_7002154790','f_70020c7e10','f_70023f96e0','f_70023f9984','f_70023fa4e0']
 
@@ -23,18 +24,21 @@ def main():
     p.add_argument('--setup',required=True,type=Path)
     p.add_argument('--game',type=Path,help='Legacy argument; no game executable is needed to build the DLL')
     p.add_argument('--map',type=Path,help='Legacy argument; native addresses are resolved at runtime')
-    p.add_argument('--profile',type=Path,default=Path('compatibility.json'),help='Reviewed runtime ABI profile JSON')
+    p.add_argument('--profile',type=Path,action='append',default=None,help='Reviewed runtime ABI profile JSON; repeat to embed several 0.5.x runtimes in one DLL')
     p.add_argument('--out',required=True,type=Path)
+    p.add_argument('--zip',action='store_true',help='Also write a release ZIP with version.dll and the ZeldaDualSense folder')
     a=p.parse_args();root=Path(__file__).resolve().parent;setup=a.setup.resolve();out=a.out.resolve()
     out.mkdir(parents=True,exist_ok=True);obj=out/'obj';obj.mkdir(exist_ok=True)
     gen=out/'generated';gen.mkdir(exist_ok=True)
     release=out/'release';assets=release/'ZeldaDualSense';assets.mkdir(parents=True,exist_ok=True)
     clang=setup/'llvm/bin/clang.exe';nm=setup/'llvm/bin/llvm-nm.exe'
-    profile_path=a.profile if a.profile.is_absolute() else root/a.profile
-    profile=json.loads(profile_path.read_text(encoding='utf-8'))
-    runtime_051=profile.get('runtime_commit')=='889da4e742729f9d810d0e6cafd20884b11e566b'
-    primary={entry['name'] for entry in profile['profiles']}
-    emit(profile,gen/'host_profile.h')
+    paths=a.profile or [Path('compatibility.json')]
+    profiles=[json.loads((path if path.is_absolute() else root/path).read_text(encoding='utf-8')) for path in paths]
+    layouts={profile.get('runtime_layout') or ('0.5' if profile.get('runtime_commit')=='889da4e742729f9d810d0e6cafd20884b11e566b' else '0.3') for profile in profiles}
+    if len(layouts)!=1:raise ValueError('Profiles with different runtime layouts cannot share one DLL: '+str(sorted(layouts)))
+    runtime_layout=layouts.pop();runtime_051=runtime_layout=='0.5'
+    primary={entry['name'] for profile in profiles for entry in profile['profiles']}
+    emit(profiles,gen/'host_profile.h')
     with (gen/'host_profile.h').open('a',encoding='ascii') as header:header.write('#define MOD_VERSION "'+VERSION+'"\n')
     flags=['-O2','-Wall','-Wextra','-Werror','-fno-strict-aliasing','-march=x86-64-v3',
            '-ffile-prefix-map='+str(root)+'=.','-ffile-prefix-map='+str(setup)+'=TotK-Setup',
@@ -76,9 +80,18 @@ def main():
     shutil.copyfile(root/'LICENSE',licenses/'ZeldaDualSense-MIT.txt')
     for dll in [release/'version.dll',assets/'ZeldaDualSense.dll']:
         run([setup/'llvm/bin/llvm-strip.exe','--strip-debug',dll])
-    manifest={'version':VERSION,'compatibility':'COFF symbols and relocation-independent ABI fingerprints','runtime_commit':profile['runtime_commit'],
+    manifest={'version':VERSION,'compatibility':'COFF symbols and relocation-independent ABI fingerprints','runtime_layout':runtime_layout,
+              'runtime_commits':[profile['runtime_commit'] for profile in profiles],
               'files':{str(x.relative_to(release)).replace('\\','/'):hashlib.sha256(x.read_bytes()).hexdigest() for x in release.rglob('*') if x.is_file()}}
     (out/'build.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+    if a.zip:
+        labels='-'.join((profile.get('label') or profile['runtime_commit'][:7]) for profile in profiles)
+        archive=out/f'ZeldaDualSense-{VERSION}-{labels}-windows.zip'
+        with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as package:
+            for item in sorted(release.rglob('*')):
+                if item.is_file():package.write(item,item.relative_to(release))
+            package.write(out/'build.json','build.json')
+        print(f'Packaged {archive}')
     print(f'Built {release}; {len(external)} native runtime bridges; {len(HOOKS)} game hooks')
 
 if __name__=='__main__':

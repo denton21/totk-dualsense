@@ -1,5 +1,6 @@
 """Exercise PE/COFF parsing and ABI checks using tiny synthetic files, not a game dump."""
 import argparse
+import copy
 import hashlib
 from pathlib import Path
 import struct
@@ -72,6 +73,21 @@ def main():
         result=subprocess.run([str(exe),str(path)],text=True,capture_output=True)
         if result.returncode!=(0 if expected else 1):raise AssertionError((name,result.returncode,result.stdout,result.stderr))
         if not expected and 'REJECTED:' not in result.stdout:raise AssertionError(name)
-    print(f'PASS: {len(cases)} PE/COFF cases; relocated code/data, wrong calls/globals/constants, malformed and stripped images.')
+    # Several reviewed runtimes in one DLL: a broken first set must not hide the matching second one.
+    wrong=copy.deepcopy(profile());right=copy.deepcopy(profile())
+    wrong['label']='wrong';wrong['runtime_commit']='wrong'
+    right['label']='right';right['runtime_commit']='right'
+    for entry in wrong['profiles']:
+        if entry['name']=='poll_merged':entry['hash']='00'*32
+    emit([wrong,right],out/'host_profile.h')
+    multi=out/'test-compatibility-multi.exe'
+    subprocess.run([str(a.clang),'-O2','-Wall','-Wextra','-Werror','-I'+str(ROOT/'src'),'-I'+str(out),
+                    str(ROOT/'src/compatibility.c'),str(ROOT/'src/test_compatibility.c'),'-lbcrypt','-municode','-o',str(multi)],check=True)
+    for name,data,expected in [('multi-select',fixture(),True),('multi-reject',cases['code-change'][0],False)]:
+        path=out/(name+'.bin');path.write_bytes(data)
+        result=subprocess.run([str(multi),str(path)],text=True,capture_output=True)
+        if result.returncode!=(0 if expected else 1):raise AssertionError((name,result.returncode,result.stdout,result.stderr))
+        if expected and 'runtime right' not in result.stdout:raise AssertionError(('selected wrong set',result.stdout))
+    print(f'PASS: {len(cases)} PE/COFF cases; relocated code/data, wrong calls/globals/constants, malformed and stripped images; multi-profile selection.')
 
 if __name__=='__main__':main()

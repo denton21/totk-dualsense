@@ -1,15 +1,18 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <SDL3/SDL.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include "host.h"
 #include "cfg.h"
 #include "guest_layout.h"
+#include "game_actor.h"
 #include "native_dualsense.h"
 #include "bow_state.h"
 #include "game_health.h"
+#include "hp_light.h"
 #include "audio_probe.h"
 #include "bow_feedback.h"
 #include "event_haptics.h"
@@ -18,11 +21,15 @@
 #include "game_contacts.h"
 #include "game_results.h"
 #include "glide_feedback.h"
+#include "heal_feedback.h"
+#include "heartbeat.h"
 #include "sound_owner.h"
 #include "vehicle_feedback.h"
-#include "background_mix.h"
+#include "haptic_mix.h"
 #include "map_gestures.h"
 #include "input_map.h"
+#include "effect_report.h"
+#include "limiter.h"
 
 static SRWLOCK output_lock = SRWLOCK_INIT, source_lock = SRWLOCK_INIT;
 static HdSynth synth;
@@ -45,13 +52,26 @@ static float last_charge_logged = -1;
 static int32_t life,maximum_life;
 static int health_valid;
 static uint64_t next_health;
+static uint8_t light_rgb[3], light_base[3], light_static[3] = {0, 0, 255};
+static uint64_t light_at;
+static int light_valid, light_set, light_mode = HP_LIGHT_HP, light_pulse = 1;
 static SRWLOCK sound_lock=SRWLOCK_INIT;
 typedef struct { float speaker,left,right; } FeedbackFrame;
 static FeedbackFrame sound_ring[8192];
 static unsigned sound_read,sound_count;
 static volatile LONG64 discarded_frames;
-static float speaker_limiter=1;
-static float haptic_limiter=1;
+static DsLimiter speaker_limiter={1};
+static HapticMix haptic_mix;
+enum { HAPTIC_BLOCK = 480 };
+static float haptic_source[HAPTIC_SOURCE_COUNT][HAPTIC_BLOCK * 4];
+static float haptic_group[HAPTIC_GROUP_COUNT] = {1, 1, 1, 1};
+static int haptics_set;
+static const int haptic_group_of[HAPTIC_SOURCE_COUNT] = {
+    HAPTIC_GROUP_HD, HAPTIC_GROUP_COMBAT, HAPTIC_GROUP_COMBAT, HAPTIC_GROUP_COMBAT, HAPTIC_GROUP_COMBAT,
+    HAPTIC_GROUP_COMBAT, HAPTIC_GROUP_COMBAT, HAPTIC_GROUP_BACKGROUND, HAPTIC_GROUP_BACKGROUND, HAPTIC_GROUP_COMBAT,
+    HAPTIC_GROUP_COMBAT, HAPTIC_GROUP_EVENT};
+static double haptic_rms_sum[HAPTIC_SOURCE_COUNT];
+static uint64_t haptic_rms_count;
 static _Thread_local float sound_frame[1024];
 static _Thread_local float event_frame[1024*2];
 static _Thread_local int sound_frame_valid;
@@ -69,7 +89,7 @@ static volatile LONG64 live_player,shot_event;
 static int speaker_volume=100,speaker_set;
 static volatile LONG trace_audio;
 static uint64_t speaker_frames;
-static uint64_t effect_packets;
+static uint64_t effect_packets,effect_at;
 static float speaker_peak,haptic_peak[2];
 static DamageTracker damage_tracker;
 static CombatFeedback combat_feedback;
@@ -77,6 +97,9 @@ static uint64_t next_combat;
 static ContactFeedback contact_feedback;
 static GuardContactFeedback guard_contact_feedback;
 static ResultFeedback result_feedback;
+static HealFeedback heal_feedback;
+static Heartbeat heartbeat;
+static int heartbeat_enabled=1;
 static GameGlide glide_source;
 static GlideFeedback glide_feedback;
 static uint64_t next_glide_note;
@@ -98,7 +121,7 @@ static MapGestures gestures;
 static float map_pan[2];
 static int map_zoom_pending,map_zoom_direction,map_center_pending,native_active;
 static uint64_t map_zoom_until,map_zoom_next,map_center_until;
-static const char *sound_names[DS_SOUND_COUNT]={"none","UI","bow draw","bow release","Ultrahand","pickup","step","landing","climb","swim","glide","Recall","Fuse","Ascend","horse","jump","shield surf","roll","ice break","own wheels","own fan","own rocket","owned fire","owned electricity","owned ice"};
+static const char *sound_names[DS_SOUND_COUNT]={"none","UI","bow draw","bow release","Ultrahand","pickup","step","landing","climb","swim","glide","Recall","Fuse","Ascend","horse","jump","shield surf","roll","ice break","own wheels","own fan","own rocket","owned fire","owned electricity","owned ice","voice","burn","freeze","shock"};
 
 static int read_guest(uint64_t address, void *out, size_t size) {
     SIZE_T got = 0;
@@ -117,7 +140,7 @@ void ds_native_notice_observed(uint64_t manager,int kind,int index,int accepted)
     if(!result)return;
     AcquireSRWLockExclusive(&output_lock);
     uint32_t pause=0;uint64_t now=kern_now_ns();
-    if(InterlockedCompareExchange(&world_live,0,0) && player.actor && read_guest(player.actor+0x5ac,&pause,4) && !(pause&0x40) &&
+    if(InterlockedCompareExchange(&world_live,0,0) && player.actor && actor_pause_flags(player.actor,read_guest,&pause) && !(pause&ACTOR_PAUSED) &&
        result_feedback_break(&result_feedback,player.actor,now,result))
         rt_log("dualsense break: accepted game notice %d (%s)",kind,result==2?"shield":result==3?"bow":"weapon");
     ReleaseSRWLockExclusive(&output_lock);
@@ -145,8 +168,11 @@ void ds_native_audio_begin(int frames,int sample_rate){
 void ds_native_audio_voice(unsigned voice,uint32_t node,uint64_t address,uint64_t size,int sound,const float *planes,int stride,int channels,int frames,float volume,float master_volume){
     if(!sound_frame_valid || voice>=1024 || !InterlockedCompareExchange(&sound_live,0,0))return;
     int kind=sound&255;
+    // Speech and dialogue never reach the haptic or speaker paths.
+    if(kind==DS_SOUND_VOICE)return;
     int device=kind>=DS_SOUND_WHEEL && kind<=DS_SOUND_ROCKET;
-    int requires_owner=kind==DS_SOUND_BOW_DRAW || kind==DS_SOUND_BOW_RELEASE || kind==DS_SOUND_STEP || kind==DS_SOUND_LAND ||
+    int status=kind==DS_SOUND_BURN || kind==DS_SOUND_FREEZE || kind==DS_SOUND_SHOCK;
+    int requires_owner=status || kind==DS_SOUND_BOW_DRAW || kind==DS_SOUND_BOW_RELEASE || kind==DS_SOUND_STEP || kind==DS_SOUND_LAND ||
                        kind==DS_SOUND_CLIMB || kind==DS_SOUND_SWIM || kind==DS_SOUND_JUMP || kind==DS_SOUND_SURF || kind==DS_SOUND_ROLL ||
                        (kind>=DS_SOUND_WHEEL && kind<=DS_SOUND_ICE);
     int ownership=0;
@@ -158,7 +184,11 @@ void ds_native_audio_voice(unsigned voice,uint32_t node,uint64_t address,uint64_
             owned_voice[voice]=sound_owner_match(&sound_owners,node,address,size);
         }
         ownership=owned_voice[voice];
-        if(device?ownership!=SOUND_OWNER_VEHICLE:(ownership!=SOUND_OWNER_PLAYER && ownership!=SOUND_OWNER_EQUIPMENT))ownership=0;
+        if(device){if(ownership!=SOUND_OWNER_VEHICLE)ownership=0;}
+        else if(status){if(ownership!=SOUND_OWNER_PLAYER)ownership=0;}
+        else if(ownership!=SOUND_OWNER_PLAYER && ownership!=SOUND_OWNER_EQUIPMENT)ownership=0;
+        if(status && (sound&DS_SOUND_FRESH) && InterlockedCompareExchange(&trace_audio,0,0))
+            rt_log("dualsense status: %s voice %u owner %d node %08x",sound_names[kind],voice,ownership,node);
     }
     // A late SDK assignment can establish proof after the first DSP block; keep the verified renderer generation for its full tail.
     if((sound&DS_SOUND_FRESH) || (requires_owner && ownership && !voice_associated[voice])){
@@ -191,27 +221,25 @@ void ds_native_audio_end(int frames){
     if(!sound_frame_valid || !InterlockedCompareExchange(&sound_live,0,0))return;
     float peak=0;
     for(int i=0;i<frames;i++)peak=fmaxf(peak,fabsf(sound_frame[i]));
-    float wanted=peak>.72f?.72f/peak:1;
-    if(wanted<speaker_limiter)speaker_limiter=wanted;
-    else speaker_limiter=fminf(wanted,speaker_limiter+(1-speaker_limiter)*(1-expf(-frames/(48000.f*.1f))));
+    float speaker_gain=limiter_gain(&speaker_limiter,peak,frames,48000.f,.72f,.1f);
     AcquireSRWLockExclusive(&sound_lock);
     if(sound_count+(unsigned)frames>1920){
         unsigned drop=sound_count>960?sound_count-960:0;
         sound_read=(sound_read+drop)%8192;sound_count-=drop;InterlockedAdd64(&discarded_frames,drop);
     }
     for(int i=0;i<frames;i++)sound_ring[(sound_read+sound_count+(unsigned)i)%8192]=
-        (FeedbackFrame){sound_frame[i]*speaker_limiter,event_frame[2*i],event_frame[2*i+1]};
+        (FeedbackFrame){sound_frame[i]*speaker_gain,event_frame[2*i],event_frame[2*i+1]};
     sound_count+=(unsigned)frames;
     ReleaseSRWLockExclusive(&sound_lock);
 }
 
-static void sound_render(float *pcm,int frames,float haptics_gain){
+static void sound_render(float *pcm,float *haptics,int frames,float haptics_gain){
     AcquireSRWLockExclusive(&sound_lock);
     for(int i=0;i<frames;i++){
         FeedbackFrame sample={0};
         if(sound_count){sample=sound_ring[sound_read];sound_read=(sound_read+1)%8192;sound_count--;}
         pcm[4*i]=pcm[4*i+1]=sample.speaker;
-        pcm[4*i+2]+=sample.left*haptics_gain;pcm[4*i+3]+=sample.right*haptics_gain;
+        haptics[4*i+2]+=sample.left*haptics_gain;haptics[4*i+3]+=sample.right*haptics_gain;
         speaker_peak=fmaxf(speaker_peak,fabsf(sample.speaker));
         if(fabsf(sample.speaker)>1e-6f)speaker_frames++;
     }
@@ -253,6 +281,28 @@ static int is_dualsense(SDL_Gamepad *p) {
     if (!p || !SDL_GamepadConnected(p) || SDL_GetGamepadVendor(p) != 0x054c) return 0;
     Uint16 product = SDL_GetGamepadProduct(p);
     return (product == 0x0ce6 || product == 0x0df2) && SDL_GetGamepadConnectionState(p) == SDL_JOYSTICK_CONNECTION_WIRED;
+}
+
+// HP lightbar through SDL's own LED path, independent of the controller's audio stream. Re-sent once a second:
+// SDL rebuilds the pad's effects on enhanced-mode changes, and the neutral packet on focus loss clears the LEDs.
+static void lightbar_update(SDL_Gamepad *p,uint64_t now){
+    uint8_t rgb[3], base[3];
+    if(!hp_light_frame(light_mode,0,life,maximum_life,light_static,now,base))return;
+    if(!hp_light_frame(light_mode,light_pulse,life,maximum_life,light_static,now,rgb))return;
+    int changed=!light_valid || memcmp(rgb,light_rgb,sizeof rgb);
+    if(!changed && now<light_at+1000000000ull)return;
+    // The low-health pulse changes every tick; HID writes are not free.
+    if(changed && light_at && now<light_at+40000000ull)return;
+    if(SDL_SetGamepadLED(p,rgb[0],rgb[1],rgb[2])){
+        if(!light_valid || memcmp(base,light_base,sizeof base)){
+            rt_log("dualsense lightbar: HP %d/%d -> RGB %u,%u,%u",life,maximum_life,base[0],base[1],base[2]);
+            memcpy(light_base,base,sizeof base);
+        }
+        memcpy(light_rgb,rgb,sizeof rgb);light_at=now;light_valid=1;
+    }
+}
+static float haptic_average(int source){
+    return haptic_rms_count?(float)(haptic_rms_sum[source]/(double)haptic_rms_count):0;
 }
 
 static int current_map(uint64_t now,GameMapView *view){
@@ -345,7 +395,8 @@ static void release_output(void) {
     InterlockedExchange(&sound_live,0);
     InterlockedExchange(&world_live,0);
     if (owner && SDL_GamepadConnected(owner)) {
-        Uint8 e[47] = {0}; e[0] = 0xac; e[7]=0x30;e[1]=4;e[10] = e[21] = 5;
+        // Triggers back to neutral; the lightbar is SDL's own and is left alone.
+        Uint8 e[47] = {0}; e[0] = 0xac; e[7]=0x30;e[10] = e[21] = 5;
         SDL_SendGamepadEffect(owner,e,sizeof e);
         SDL_RumbleGamepad(owner,0,0,0);
     }
@@ -353,17 +404,21 @@ static void release_output(void) {
     AcquireSRWLockExclusive(&sound_lock);sound_count=0;sound_read=0;ReleaseSRWLockExclusive(&sound_lock);
     hd_quiet(&synth); effect_valid = 0; previous_active = 0;
     memset(&bow_feedback,0,sizeof bow_feedback);InterlockedExchange64(&shot_event,0);
-    damage_at=0;damage_tracker.live=0;haptic_limiter=1;
+    damage_at=0;damage_tracker.live=0;haptic_mix_reset(&haptic_mix);
+    for(int i=0;i<HAPTIC_SOURCE_COUNT;i++)haptic_rms_sum[i]=0;
+    haptic_rms_count=0;
     memset(&combat_feedback,0,sizeof combat_feedback);next_combat=0;
     memset(&contact_feedback,0,sizeof contact_feedback);next_contact=0;
     memset(&guard_contact_feedback,0,sizeof guard_contact_feedback);
     memset(&result_feedback,0,sizeof result_feedback);
+    memset(&heal_feedback,0,sizeof heal_feedback);
+    memset(&heartbeat,0,sizeof heartbeat);
     memset(&glide_feedback,0,sizeof glide_feedback);next_glide_note=0;
     glide_age_max=glide_samples=glide_stale=glide_pcm_frames=0;
     memset(glide_raw_energy,0,sizeof glide_raw_energy);memset(glide_output_energy,0,sizeof glide_output_energy);
     glide_limiter_min=background_gain=1;
     memset(&vehicle_feedback,0,sizeof vehicle_feedback);next_vehicle=next_vehicle_note=0;
-    touch_clear();native_active=0;
+    touch_clear();native_active=0;light_valid=0;
 }
 
 void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
@@ -399,10 +454,31 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
         const char *trace=cfg_get("TOTK_DUALSENSE_AUDIO_TRACE");InterlockedExchange(&trace_audio,trace && !strcmp(trace,"1"));
         speaker_set=1;
     }
+    if(!light_set){
+        const char *mode=cfg_get("TOTK_DUALSENSE_LIGHTBAR");
+        light_mode=mode && !strcmp(mode,"off")?HP_LIGHT_OFF:mode && !strcmp(mode,"static")?HP_LIGHT_STATIC:HP_LIGHT_HP;
+        const char *color=cfg_get("TOTK_DUALSENSE_LIGHTBAR_COLOR");int channels[3]={0,0,255};
+        if(color)sscanf(color,"%d,%d,%d",&channels[0],&channels[1],&channels[2]);
+        for(int i=0;i<3;i++)light_static[i]=(uint8_t)(channels[i]<0?0:channels[i]>255?255:channels[i]);
+        const char *pulse=cfg_get("TOTK_DUALSENSE_LOW_HP_PULSE");
+        light_pulse=!pulse || atoi(pulse);
+        light_set=1;
+    }
+    if(!haptics_set){
+        const char *keys[HAPTIC_GROUP_COUNT]={"TOTK_DUALSENSE_HAPTIC_HD","TOTK_DUALSENSE_HAPTIC_EVENTS",
+                                             "TOTK_DUALSENSE_HAPTIC_COMBAT","TOTK_DUALSENSE_HAPTIC_BACKGROUND"};
+        for(int i=0;i<HAPTIC_GROUP_COUNT;i++){
+            const char *value=cfg_get(keys[i]);float v=value?atof(value):1;
+            haptic_group[i]=v<0?0:v>2?2:v;
+        }
+        const char *beat=cfg_get("TOTK_DUALSENSE_HEARTBEAT");
+        heartbeat_enabled=!beat || atoi(beat);
+        haptics_set=1;
+    }
     if (!audio && now >= next_open) { open_audio(p); next_open = now + 3000000000ull; }
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
-    int bow = bow_state_totk143(MOD_MAIN_BASE,0x3add238,0x218,read_guest,&player);
+    int bow = bow_state_totk143(MOD_MAIN_BASE,0x3add238,ACTOR_NAME,read_guest,&player);
     int active = foreground == GetCurrentProcessId() && game_has_input;
     native_active=active;
     GameMapView map_view;
@@ -476,6 +552,11 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
         int valid=game_health_read(MOD_MAIN_BASE,read_guest,&current,&maximum);
         float damage=damage_update(&damage_tracker,player.actor,now,world && valid,current,maximum);
         if(damage>0){damage_at=now;damage_severity=damage;rt_log("dualsense native: confirmed Player damage %d -> %d",life,current);}
+        // Active only: a meal eaten in the paused menu plays its recovery when the menu closes.
+        if(valid && active && heal_feedback_update(&heal_feedback,current,maximum,now))
+            rt_log("dualsense native: confirmed Player heal %d -> %d%s",life,current,heal_feedback.container?" (heart container)":"");
+        if(valid && world && heartbeat_enabled)heartbeat_update(&heartbeat,current,maximum,now);
+        else heartbeat_update(&heartbeat,-1,0,now);
         if(valid && (!health_valid || current!=life || maximum!=maximum_life))
             rt_log("dualsense native: PlayerStatus.Life %d / MaxLife %d (game S32 table)",current,maximum);
         life=current;maximum_life=maximum;health_valid=valid;next_health=now+50000000ull;
@@ -487,6 +568,8 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
     if(charge_valid && (last_charge_logged<0 || fabsf(charge-last_charge_logged)>=.1f)){
         rt_log("dualsense native: Player BowChargeRate %.4f (original game setter and owned component)",charge);last_charge_logged=charge;
     }
+    // The health lightbar stays readable in menus and cutscenes; haptics and triggers stop below.
+    lightbar_update(p,now);
     if (!active) {
         if (previous_active) release_output();
         ReleaseSRWLockExclusive(&output_lock); return;
@@ -509,27 +592,38 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
                audio_events[DS_SOUND_STEP],audio_events[DS_SOUND_LAND],audio_events[DS_SOUND_CLIMB],audio_events[DS_SOUND_SWIM],audio_events[DS_SOUND_GLIDE],
                audio_events[DS_SOUND_ULTRAHAND],audio_events[DS_SOUND_RECALL],audio_events[DS_SOUND_FUSE],audio_events[DS_SOUND_ASCEND],
                audio_events[DS_SOUND_UI],audio_events[DS_SOUND_PICKUP],(unsigned long long)InterlockedCompareExchange64(&discarded_frames,0,0));
+        rt_log("dualsense haptics: hd %.3f bow %.3f damage %.3f combat %.3f contact %.3f guard %.3f result %.3f glide %.3f vehicle %.3f heal %.3f heart %.3f event %.3f; bands min %.3f mean %.3f",
+               haptic_average(HAPTIC_SOURCE_HD),haptic_average(HAPTIC_SOURCE_BOW),haptic_average(HAPTIC_SOURCE_DAMAGE),
+               haptic_average(HAPTIC_SOURCE_COMBAT),haptic_average(HAPTIC_SOURCE_CONTACT),haptic_average(HAPTIC_SOURCE_GUARD),
+               haptic_average(HAPTIC_SOURCE_RESULT),haptic_average(HAPTIC_SOURCE_GLIDE),haptic_average(HAPTIC_SOURCE_VEHICLE),
+               haptic_average(HAPTIC_SOURCE_HEAL),haptic_average(HAPTIC_SOURCE_HEART),haptic_average(HAPTIC_SOURCE_EVENT),haptic_mix.min_gain,
+               haptic_mix.gain_count?(float)(haptic_mix.gain_sum/(double)haptic_mix.gain_count):1);
+        for(int i=0;i<HAPTIC_SOURCE_COUNT;i++)haptic_rms_sum[i]=0;
+        haptic_rms_count=0;haptic_mix.min_gain=1;haptic_mix.gain_sum=0;haptic_mix.gain_count=0;
         next_stats = now + 10000000000ull;
     }
     ReleaseSRWLockShared(&source_lock);
+    // Adaptive triggers and speaker routing go to the pad even when its audio stream is closed.
+    // Hardware speaker volume accepts roughly 61..100. User volume is applied to PCM instead.
+    {
+        int guard=world && combat_feedback.live && combat_feedback.guard;
+        DsEffectInput input={
+            .bow_active=bow_resists(bow,game_has_input,1) && charge_valid,
+            .bow_charge=charge,
+            .guard=guard,
+            .parry=combat_feedback.parry,
+            .guard_contact=guard?guard_contact_trigger(&guard_contact_feedback,now):0,
+            .shield_release=result_shield_release(&result_feedback,now),
+        };
+        DsEffect effect;ds_effect_build(&effect,&input);
+        // Re-sent once a second as well: SDL rebuilds the pad's effects on enhanced-mode changes.
+        if (!effect_valid || memcmp(effect.data,last_effect,sizeof effect.data) || now>=effect_at+1000000000ull) {
+            if (SDL_SendGamepadEffect(p,effect.data,sizeof effect.data)) {
+                memcpy(last_effect,effect.data,sizeof effect.data);effect_valid=1;effect_packets++;effect_at=now;
+            }
+        }
+    }
     if (audio) {
-        // Hardware speaker volume accepts roughly 61..100. User volume is applied to PCM instead.
-        Uint8 e[47]={0}; e[0]=0xac; e[1]=0x80; e[5]=100;e[7]=0x30; e[37]=2; e[10]=e[21]=5;
-        if(health_valid){
-            float ratio=fminf((float)life/maximum_life,1);
-            e[1]|=4;
-            e[44]=(Uint8)(15+150*(1-ratio));e[45]=(Uint8)(12+90*ratio);e[46]=18;
-        }
-        if (bow_resists(bow,game_has_input,1) && charge_valid) {
-            e[10]=1; e[11]=30; e[12]=(Uint8)(22+68*fminf(charge,1));
-        }
-        if(world && combat_feedback.live && combat_feedback.guard && !result_shield_release(&result_feedback,now)){
-            int result=guard_contact_trigger(&guard_contact_feedback,now);
-            if(result!=2){e[21]=1;e[22]=30;e[23]=result==1?42:combat_feedback.parry?16:28;}
-        }
-        if (!effect_valid || memcmp(e,last_effect,sizeof e)) {
-            if (SDL_SendGamepadEffect(p,e,sizeof e)) { memcpy(last_effect,e,sizeof e); effect_valid=1;effect_packets++; }
-        }
         int queued=SDL_GetAudioStreamQueued(audio);
         if (queued<0 || queued>48000*16/5) {
             release_output(); SDL_DestroyAudioStream(audio); audio=NULL; owner=NULL;
@@ -537,39 +631,59 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
             int frames=480-queued/16;
             if (frames>0) {
                 float pcm[480*4];
+                memset(pcm,0,sizeof(float)*4*(size_t)frames);
+                for(int s=0;s<HAPTIC_SOURCE_COUNT;s++)memset(haptic_source[s],0,sizeof(float)*4*(size_t)frames);
                 float strength=(float)cfg_double("TOTK_RUMBLE_STRENGTH")/100;
                 float curve=(float)cfg_double("TOTK_RUMBLE_CURVE");
                 const char *rumble=cfg_get("TOTK_RUMBLE");
                 int rumble_on=game_permitted && strength>0 && (!rumble || strcmp(rumble,"0"));
-                hd_render(&synth,pcm,frames,now+(uint64_t)queued*1000000000ull/(48000*16),rumble_on?strength:0,curve);
-                bow_feedback_render(&bow_feedback,pcm,frames,now+(uint64_t)queued*1000000000ull/(48000*16),
+                uint64_t render_at=now+(uint64_t)queued*1000000000ull/(48000*16);
+                hd_render(&synth,haptic_source[HAPTIC_SOURCE_HD],frames,render_at,rumble_on?strength:0,curve);
+                bow_feedback_render(&bow_feedback,haptic_source[HAPTIC_SOURCE_BOW],frames,render_at,
                                     rumble_on && bow_resists(bow,game_has_input,1) && charge_valid,charge,
                                     rumble_on?(uint64_t)InterlockedCompareExchange64(&shot_event,0,0):0);
-                if(rumble_on && world)damage_render(pcm,frames,now+(uint64_t)queued*1000000000ull/(48000*16),damage_at,damage_severity);
-                if(rumble_on && world)combat_feedback_render(&combat_feedback,pcm,frames,now+(uint64_t)queued*1000000000ull/(48000*16));
-                if(rumble_on && world)contact_feedback_render(&contact_feedback,pcm,frames,now+(uint64_t)queued*1000000000ull/(48000*16));
-                if(rumble_on && world)guard_contact_render(&guard_contact_feedback,pcm,frames,now+(uint64_t)queued*1000000000ull/(48000*16));
-                if(rumble_on && world)result_feedback_render(&result_feedback,pcm,frames,now+(uint64_t)queued*1000000000ull/(48000*16));
-                float background[480*4]={0};
-                if(rumble_on && world)glide_feedback_render(&glide_feedback,background,frames,now+(uint64_t)queued*1000000000ull/(48000*16));
-                if(rumble_on && world)vehicle_feedback_render(&vehicle_feedback,background,frames,now+(uint64_t)queued*1000000000ull/(48000*16));
+                if(rumble_on && world)damage_render(haptic_source[HAPTIC_SOURCE_DAMAGE],frames,render_at,damage_at,damage_severity);
+                if(rumble_on && world)combat_feedback_render(&combat_feedback,haptic_source[HAPTIC_SOURCE_COMBAT],frames,render_at);
+                if(rumble_on && world)contact_feedback_render(&contact_feedback,haptic_source[HAPTIC_SOURCE_CONTACT],frames,render_at);
+                if(rumble_on && world)guard_contact_render(&guard_contact_feedback,haptic_source[HAPTIC_SOURCE_GUARD],frames,render_at);
+                if(rumble_on && world)result_feedback_render(&result_feedback,haptic_source[HAPTIC_SOURCE_RESULT],frames,render_at);
+                if(rumble_on && world)glide_feedback_render(&glide_feedback,haptic_source[HAPTIC_SOURCE_GLIDE],frames,render_at);
+                if(rumble_on && world)vehicle_feedback_render(&vehicle_feedback,haptic_source[HAPTIC_SOURCE_VEHICLE],frames,render_at);
+                if(rumble_on)heal_feedback_render(&heal_feedback,haptic_source[HAPTIC_SOURCE_HEAL],frames,render_at);
+                if(rumble_on)heartbeat_render(&heartbeat,haptic_source[HAPTIC_SOURCE_HEART],frames,render_at);
+                sound_render(pcm,haptic_source[HAPTIC_SOURCE_EVENT],frames,rumble_on?strength/2.6f:0);
                 int foreground_event=(damage_at && now>=damage_at && now-damage_at<260000000ull) ||
                     (guard_contact_feedback.result==2 && guard_contact_feedback.impact_at && now>=guard_contact_feedback.impact_at && now-guard_contact_feedback.impact_at<160000000ull);
-                background_mix(&background_gain,pcm,background,frames,foreground_event);
-                sound_render(pcm,frames,rumble_on?strength/2.6f:0);
-                float peak=0;for(int i=0;i<frames;i++)for(int side=0;side<2;side++)peak=fmaxf(peak,fabsf(pcm[4*i+2+side]));
-                float wanted=peak>.82f?.82f/peak:1;
-                if(wanted<haptic_limiter)haptic_limiter=wanted;
-                else haptic_limiter=fminf(wanted,haptic_limiter+(1-haptic_limiter)*(1-expf(-frames/(48000.f*.05f))));
-                for(int i=0;i<frames;i++)for(int side=0;side<2;side++){
-                    pcm[4*i+2+side]*=haptic_limiter;
-                    haptic_peak[side]=fmaxf(haptic_peak[side],fabsf(pcm[4*i+2+side]));
-                    if(glide_feedback.active){
-                        double value=background[4*i+2+side];glide_raw_energy[side]+=value*value;
-                        glide_output_energy[side]+=value*value*haptic_limiter*haptic_limiter;
+                for(int i=0;i<frames;i++){
+                    float target=foreground_event?.4f:1,step=.6f/(48000.f*(foreground_event?.005f:.1f));
+                    background_gain=background_gain>target?fmaxf(target,background_gain-step):fminf(target,background_gain+step);
+                    for(int side=0;side<2;side++){
+                        float value=0;
+                        for(int s=0;s<HAPTIC_SOURCE_COUNT;s++){
+                            float duck=(s==HAPTIC_SOURCE_GLIDE||s==HAPTIC_SOURCE_VEHICLE)?background_gain:1;
+                            value+=haptic_source[s][4*i+2+side]*haptic_group[haptic_group_of[s]]*duck;
+                        }
+                        pcm[4*i+2+side]+=value;
                     }
                 }
-                if(glide_feedback.active){glide_pcm_frames+=(uint64_t)frames;glide_limiter_min=fminf(glide_limiter_min,haptic_limiter);}
+                haptic_mix_process(&haptic_mix,pcm,frames);
+                for(int s=0;s<HAPTIC_SOURCE_COUNT;s++){
+                    double energy=0;
+                    for(int i=0;i<frames;i++)for(int side=0;side<2;side++){
+                        float value=haptic_source[s][4*i+2+side]*haptic_group[haptic_group_of[s]];energy+=value*value;
+                    }
+                    haptic_rms_sum[s]+=sqrt(energy/((double)frames*2));haptic_rms_count++;
+                }
+                for(int i=0;i<frames;i++)for(int side=0;side<2;side++)haptic_peak[side]=fmaxf(haptic_peak[side],fabsf(pcm[4*i+2+side]));
+                if(glide_feedback.active){
+                    float band_min=fminf(fminf(haptic_mix.limiter[0][0].gain,haptic_mix.limiter[0][1].gain),
+                                         fminf(haptic_mix.limiter[1][0].gain,haptic_mix.limiter[1][1].gain));
+                    for(int i=0;i<frames;i++)for(int side=0;side<2;side++){
+                        double value=haptic_source[HAPTIC_SOURCE_GLIDE][4*i+2+side]*haptic_group[HAPTIC_GROUP_BACKGROUND]*background_gain;
+                        glide_raw_energy[side]+=value*value;glide_output_energy[side]+=value*value;
+                    }
+                    glide_pcm_frames+=(uint64_t)frames;glide_limiter_min=fminf(glide_limiter_min,band_min);
+                }
                 if (SDL_PutAudioStreamData(audio,pcm,frames*16)) audio_frames+=(uint64_t)frames;
             }
         }

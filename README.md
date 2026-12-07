@@ -2,11 +2,11 @@
 
 **Adaptive triggers, detailed haptics, controller audio and touchpad map gestures for TotK PC Recomp.**
 
-[Download 4.0](https://github.com/denton21/totk-dualsense/releases/tag/v4.0.0) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
+[Download 5.0 RC](https://github.com/denton21/totk-dualsense/releases/tag/v5.0.0-rc.1) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
 
 A standalone Windows DLL mod for [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp). Extract next to the original `totk.exe` and launch the game normally. No replacement game executable or external controller app is required.
 
-> **Release 4.0.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. Runtime 0.5.1 sound and haptic output are confirmed in game; broader feature regression is ongoing.
+> **Release 5.0 RC.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. Runtime 0.5.1 sound and haptic output are confirmed in game; broader feature regression is ongoing.
 
 ## Features
 
@@ -16,7 +16,7 @@ A standalone Windows DLL mod for [TotK PC Recomp](https://github.com/valentderah
 | HD haptics | Original per-side, two-band rumble frequencies and amplitudes |
 | Event and surface textures | Identified game voices before mixing, with relevant state/ownership checks |
 | Controller speaker | Selected original game voices decoded at runtime |
-| HP lightbar | Player health values |
+| HP lightbar | Player health values (green at full, amber at half, red when low) |
 | Map gestures | Touchpad drag, one zoom step per pinch gesture, double tap to recenter |
 | Paraglider layer | Confirmed flight action and measured player movement |
 
@@ -27,7 +27,7 @@ Accepted tuning is retained: footsteps **0.50**, atmospheric wind **0.04**, spea
 ## Compatibility
 
 - Windows x64, USB DualSense. Bluetooth and DualSense Edge have not been validated.
-- Game **1.4.3** with a compatible TotK PC Recomp runtime. This source tree has separate reviewed ABI profiles for runtime **0.3.1** (`ab1dee5bdb9089399b2000880eaa8f702a846f89`) and **0.5.1** (`889da4e742729f9d810d0e6cafd20884b11e566b`); build with the profile matching the setup used for the target install. SDL **3.4.18** was tested on 0.3.1.
+- Game **1.4.3** with a compatible TotK PC Recomp runtime. This source tree has separate reviewed ABI profiles for runtime **0.3.1** (`ab1dee5bdb9089399b2000880eaa8f702a846f89`) and **0.5.1** (`889da4e742729f9d810d0e6cafd20884b11e566b`); build with the profile matching the setup used for the target install. A 0.5.x DLL may embed several 0.5 profiles at once (`--profile` repeated): the loader validates them in order and uses the first that matches, so one DLL can serve 0.5.1 and later 0.5.x. 0.3.1 has a different mixer layout and remains a separate build. Runtime **0.5.2** needs its own profile generated from TotK Setup 0.5.2 and the installed 0.5.2 executable; no 0.5.2 profile is included yet. SDL **3.4.18** was tested on 0.3.1.
 - Runtime **0.5.1** has a separate mixer layout in the mod build, including its device worker and six-channel output ring.
 - A COFF symbol table in `totk.exe`, as supplied by the tested setup build. Stripped executables are currently unsupported; no map or PDB file is needed.
 - The mod finds functions and globals by name, then validates 40 code/data profiles. Calls, global references, constants and structure-access instructions are checked; link-dependent displacements are normalized. Checks run once at startup, outside PCM generation and the game loop.
@@ -40,7 +40,7 @@ The `reference_sha256` in `compatibility.json` records the provenance of the pro
 ## Install
 
 1. Close the game and check compatibility above.
-2. Download a ZIP built for the same runtime as the target install from [Releases](https://github.com/denton21/totk-dualsense/releases). Release 4.0 targets runtime 0.5.1; beta.2 targets runtime 0.3.1. The automatic **Source code** archives are for developers.
+2. Download a ZIP built for the same runtime as the target install from [Releases](https://github.com/denton21/totk-dualsense/releases). Release 5.0 RC targets runtime 0.5.1; beta.2 targets runtime 0.3.1. The automatic **Source code** archives are for developers.
 3. Extract the mod ZIP into the directory containing `totk.exe`:
 
 ```text
@@ -73,7 +73,20 @@ Trace=0
 Strength=260
 Curve=0.45
 SpeakerVolume=100
+
+[Haptics]
+Hd=1             ; HD rumble
+Events=1         ; recognized sound events
+Combat=1         ; combat, contacts, guard, results, bow
+Background=1     ; paraglider and vehicle layer
+
+[Lightbar]
+Mode=hp          ; hp, static or off
+Color=0,0,255    ; R,G,B for static
+LowHealthPulse=1
 ```
+
+Haptic groups take 0-2. The haptic output is limited per band (low/high) after a DC blocker, and the log reports per-source RMS and band gains every 10 seconds. Healing and a new heart container get their own soft rising texture, a low-health heartbeat quickens as HP falls (`Heartbeat=1`), and elemental states of the player (burning, frozen, shocked) have their own textures. The HP lightbar stays readable in menus and cutscenes. Speech and dialogue never produce haptics or speaker output: catalog entries named Talk or Voice are classified as voice and dropped.
 
 These values apply to the mod's output; the game's settings file is not rewritten. Restart to apply changes. `Trace=1` enables additional event diagnostics.
 
@@ -86,6 +99,14 @@ Requires Python 3 and LLVM/runtime headers from the TotK Setup version matching 
 ```powershell
 python build.py --setup "path\TotK-Setup-0.3.1-windows" --out "build"
 python build.py --setup "path\TotK-Setup-0.5.1-windows" --profile compatibility-0.5.1.json --out "build-0.5.1"
+# One 0.5.x DLL for several runtimes: repeat --profile (all must share the 0.5 mixer layout)
+python build.py --setup "path\TotK-Setup-0.5.2-windows" --profile compatibility-0.5.1.json --profile compatibility-0.5.2.json --out "build-0.5.x"
+```
+
+A new runtime profile is generated from its own `totk.exe` (with COFF symbols) and the matching Setup:
+
+```powershell
+python make_profile.py --reference "path\totk.exe" --reference-sha256 "<sha256 of totk.exe>" --llvm "path\TotK-Setup-0.5.2-windows\llvm" --names-from compatibility-0.5.1.json --runtime-commit "<runtime commit>" --runtime-layout 0.5 --label 0.5.2 --out compatibility-0.5.2.json
 ```
 
 Result: `build/release/version.dll` and `build/release/ZeldaDualSense/`. Core and compatibility-parser tests require no game dump or controller:

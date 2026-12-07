@@ -1,14 +1,14 @@
 #include "game_combat.h"
+#include "game_actor.h"
 #include <string.h>
 #include <math.h>
 
 int game_combat_read(uint64_t actor,CombatRead read,GameCombatView *v){
     memset(v,0,sizeof *v);
-    uint64_t name=0,module=0,p=0,manager=0,records=0;uint32_t flags=0;char label[7];int count=0;
-    if(!actor || !read(actor+0x218,&name,8) || !read(name,label,7) || memcmp(label,"Player",7) ||
-       !read(actor+0x5ac,&flags,4) || (flags&0x40))return 0;
+    uint64_t module=0,p=0,manager=0,records=0;int count=0;
+    if(!actor_is(actor,read,"Player") || actor_paused(actor,read))return 0;
     // Same Player-owned AS-controller chain used by QueryASGetHoldEventGuard/JustGuard in 1.4.3.
-    if(!read(actor+0x228,&module,8) || !module || !read(module+0x40,&p,8) || !p ||
+    if(!read(actor+ACTOR_MODULE,&module,8) || !module || !read(module+0x40,&p,8) || !p ||
        !read(p+0x18,&p,8) || !p || !read(p+0x18,&manager,8) || !manager ||
        !read(manager+0x18,&count,4) || count<1 || count>64 || !read(manager+0x20,&records,8) || !records)return 0;
     uint64_t combined=0;

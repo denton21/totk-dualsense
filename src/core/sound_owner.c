@@ -1,13 +1,10 @@
 #include "sound_owner.h"
+#include "game_actor.h"
 #include <string.h>
 #include <math.h>
 
 static uint64_t pointer(uint64_t at,SoundOwnerRead read){uint64_t p=0;read(at,&p,8);return p;}
 static int integer(uint64_t at,SoundOwnerRead read){int n=0;read(at,&n,4);return n;}
-static uint64_t actor_link(uint64_t link,SoundOwnerRead read){
-    uint64_t entry=pointer(link+8,read);int generation=integer(link+0x10,read);
-    return entry && generation!=-1 && integer(entry+0x48,read)==generation?pointer(entry+0x40,read):0;
-}
 typedef struct { uint64_t head,node;int count,offset; } List;
 static List list(uint64_t head,int maximum,SoundOwnerRead read){
     unsigned char raw[24];List s={0};
@@ -21,7 +18,7 @@ static uint64_t next(List *s,SoundOwnerRead read){
     uint64_t result=s->node-(unsigned)s->offset;s->node=pointer(s->node+8,read);return result;
 }
 static void read_actor(uint64_t actor,int owner,SoundOwnerRead read,SoundOwners *out){
-    uint64_t component=pointer(pointer(actor+0x228,read)+0x68,read);
+    uint64_t component=pointer(pointer(actor+ACTOR_MODULE,read)+0x68,read);
     if(!component || pointer(component+0x10,read)!=actor)return;
     uint64_t user=pointer(component+0x78,read),event;
     List events=list(user+0x28,64,read);
@@ -48,24 +45,22 @@ static void read_actor(uint64_t actor,int owner,SoundOwnerRead read,SoundOwners 
     }
 }
 int game_vehicle_read(uint64_t actor,SoundOwnerRead read,GameVehicle *v){
-    memset(v,0,sizeof *v);char label[64];uint64_t player_name=pointer(actor+0x218,read);uint32_t flags=0;
-    if(!actor || !player_name || !read(player_name,label,sizeof label) || !memchr(label,0,sizeof label) || strcmp(label,"Player") ||
-       !read(actor+0x5ac,&flags,4) || (flags&0x40))return 0;
-    uint64_t rider=pointer(pointer(actor+0x228,read)+0x410,read);
+    memset(v,0,sizeof *v);char label[64];
+    if(!actor_name(actor,read,label) || strcmp(label,"Player") || actor_paused(actor,read))return 0;
+    uint64_t rider=pointer(pointer(actor+ACTOR_MODULE,read)+0x410,read);
     if(!rider || pointer(rider+0x18,read)!=actor || integer(rider+0x38,read)!=1 || integer(rider+0x44,read)!=1)return 0;
-    uint64_t target=actor_link(rider+0x20,read),name=pointer(target+0x218,read);char text[64];
-    if(!target || !name || !read(name,text,sizeof text) || !memchr(text,0,sizeof text) || strcmp(text,"SpObj_ControlStick_A_01"))return 0;
-    uint64_t receiver=pointer(pointer(target+0x228,read)+0x480,read);
+    uint64_t target=actor_link(rider+0x20,read);char text[64];
+    if(!target || !actor_name(target,read,text) || strcmp(text,"SpObj_ControlStick_A_01"))return 0;
+    uint64_t receiver=pointer(pointer(target+ACTOR_MODULE,read)+0x480,read);
     if(!receiver || pointer(receiver+0x18,read)!=target)return 0;
     uint64_t integrator=pointer(receiver+0x28,read);int count=integer(integrator+0x58,read),capacity=integer(integrator+0x5c,read);
     uint64_t array=pointer(integrator+0x60,read);int contains_target=0;
     if(!integrator || !array || count<1 || count>64 || capacity<count || capacity>64)return 0;
     for(int i=0;i<count;i++){
-        uint64_t part=actor_link(pointer(array+i*8,read),read),back=pointer(pointer(part+0x228,read)+0x480,read);
+        uint64_t part=actor_link(pointer(array+i*8,read),read),back=pointer(pointer(part+ACTOR_MODULE,read)+0x480,read);
         if(!part || !back || pointer(back+0x18,read)!=part || pointer(back+0x28,read)!=integrator)return 0;
         v->parts[v->count++]=part;contains_target|=part==target;
-        uint64_t part_name=pointer(part+0x218,read);
-        if(part_name && read(part_name,text,sizeof text) && memchr(text,0,sizeof text) &&
+        if(actor_name(part,read,text) &&
            (!strcmp(text,"SpObj_SwitchWheel_B_01") || !strcmp(text,"SpObj_FastWheel_A_01")))v->wheels++;
     }
     if(!contains_target || pointer(receiver+0x28,read)!=integrator || integer(rider+0x38,read)!=1 || actor_link(rider+0x20,read)!=target)return 0;
@@ -75,17 +70,17 @@ int game_vehicle_read(uint64_t actor,SoundOwnerRead read,GameVehicle *v){
     return 1;
 }
 void sound_owners_read(uint64_t actor,SoundOwnerRead read,SoundOwners *out){
-    out->count=0;char name[64];uint64_t p=pointer(actor+0x218,read);
-    if(!actor || !p || !read(p,name,sizeof name) || !memchr(name,0,sizeof name) || strcmp(name,"Player"))return;
+    out->count=0;char name[64];
+    if(!actor_name(actor,read,name) || strcmp(name,"Player"))return;
     read_actor(actor,SOUND_OWNER_PLAYER,read,out);
-    uint64_t equipment=pointer(pointer(actor+0x228,read)+0x230,read);
+    uint64_t equipment=pointer(pointer(actor+ACTOR_MODULE,read)+0x230,read);
     if(equipment && pointer(equipment+0x18,read)==actor)
         for(int i=0;i<5;i++){uint64_t item=actor_link(equipment+0x20+i*0x18,read);if(item && item!=actor)read_actor(item,SOUND_OWNER_EQUIPMENT,read,out);}
     GameVehicle vehicle;
     if(game_vehicle_read(actor,read,&vehicle)){
         unsigned before=out->count;
         for(unsigned i=0;i<vehicle.count;i++)read_actor(vehicle.parts[i],SOUND_OWNER_VEHICLE,read,out);
-        uint64_t rider=pointer(pointer(actor+0x228,read)+0x410,read),receiver=pointer(pointer(vehicle.control+0x228,read)+0x480,read);
+        uint64_t rider=pointer(pointer(actor+ACTOR_MODULE,read)+0x410,read),receiver=pointer(pointer(vehicle.control+ACTOR_MODULE,read)+0x480,read);
         if(pointer(receiver+0x28,read)!=vehicle.integrator || integer(rider+0x38,read)!=1 || actor_link(rider+0x20,read)!=vehicle.control)out->count=before;
     }
 }

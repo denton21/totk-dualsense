@@ -42,6 +42,7 @@ SOFTWARE.
    missing or unexpected (the title screen, a world being loaded, an object of another type) is BOW_UNKNOWN, never drawn.
    Pure C: tests/test_bow_state.c checks it on a fake memory. */
 #pragma once
+#include "game_actor.h"
 /* Correction, 2026-11-03: the TotK 1.4.3 array at [[Player+0x248]+0x760] is
    PlayerVirtualKey / PlayerVirtualKeyHold / PlayerVirtualKeyRelease. The legacy DRAWN
    enum below denotes its virtual bow-key hold, not a confirmed equipment state.
@@ -75,8 +76,8 @@ static inline int bow_state_botw190(uint64_t main_base, BowRead read) {
 
 enum { TOTK_SCENE = 0x1e8, TOTK_SCENE_COUNT = 0x50, TOTK_SCENE_COMPONENTS = 0x58, TOTK_RESIDENT = 13, TOTK_LINK_COUNT = 0x20,
        TOTK_LINKS = 0x28, TOTK_LINK_STRIDE = 0x70, TOTK_LINK_DATA = 8, TOTK_DATA_ACTOR = 0x40, TOTK143_PLAYER_BLOCK = 0x248,
-       TOTK143_BLOCK_STATE = 0x760, TOTK143_STATE_BYTE = 9, TOTK143_STATE_DRAWN = 0x20, TOTK143_ACTOR_FLAGS = 0x5ac,
-       TOTK143_ACTOR_PAUSED = 0x40 };
+       TOTK143_BLOCK_STATE = 0x760, TOTK143_STATE_BYTE = 9, TOTK143_STATE_DRAWN = 0x20,
+       TOTK143_ACTOR_FLAGS = ACTOR_PAUSE_FLAGS, TOTK143_ACTOR_PAUSED = ACTOR_PAUSED };
 static inline int bow_totk_is_player(uint64_t actor, uint64_t actor_name, BowRead read) {
     uint64_t name; char text[7];
     return bow_read_u64(read, actor + actor_name, &name) && read(name, text, sizeof text) && !memcmp(text, "Player", 7);

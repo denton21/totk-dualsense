@@ -51,6 +51,9 @@ void event_voice_render(EventVoice *v,int profile,const float *planes,int stride
     case DS_SOUND_FIRE: gain=.13f;texture=(Texture){{65,150,310},{.40f,.20f,.40f},35,3};break;
     case DS_SOUND_ELECTRIC: gain=.17f;texture=(Texture){{105,220,330},{.10f,.40f,.50f},7,2};break;
     case DS_SOUND_ICE: gain=.13f;texture=(Texture){{90,270,340},{.15f,.60f,.25f},25,4};break;
+    case DS_SOUND_BURN: gain=.10f;texture=(Texture){{65,150,310},{.40f,.20f,.40f},35,3};break;
+    case DS_SOUND_FREEZE: gain=.09f;texture=(Texture){{95,270,340},{.15f,.60f,.25f},25,4};break;
+    case DS_SOUND_SHOCK: gain=.11f;texture=(Texture){{105,220,330},{.10f,.40f,.50f},7,2};break;
     default:return;
     }
     if(profile&DS_SOUND_STRONG)gain*=1.35f;

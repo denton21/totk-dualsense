@@ -1,5 +1,7 @@
 {
   "schema": 1,
+  "label": "0.3.1",
+  "runtime_layout": "0.3",
   "runtime_commit": "ab1dee5bdb9089399b2000880eaa8f702a846f89",
   "guest_version": 143,
   "reference_sha256": "fcf9acd58d940c6c70a0ade0c77075470267ee24ccd9170757a2b360e23d5aeb",

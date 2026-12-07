@@ -15,7 +15,9 @@ static SDL_Gamepad **host_pad;
 static volatile int32_t *host_block,*host_menu;
 static int *host_permit;
 static wchar_t ini[MAX_PATH],log_path[MAX_PATH];
-static char strength[32],curve[32],speaker[32],trace[8];
+static char strength[32],curve[32],speaker[32],trace[8],lightbar[16],lightbar_color[24],low_hp_pulse[8];
+static char haptic_hd[8],haptic_events[8],haptic_combat[8],haptic_background[8],haptic_heartbeat[8];
+static int audio_mixer_enabled=1;
 unsigned rt_trace;
 extern void ds_bind_host(uintptr_t base);
 
@@ -30,6 +32,14 @@ const char *cfg_get(const char *name){
     if(!strcmp(name,"TOTK_DUALSENSE_NATIVE"))return "1";
     if(!strcmp(name,"TOTK_DUALSENSE_AUDIO_TRACE"))return trace;
     if(!strcmp(name,"TOTK_DUALSENSE_SPEAKER"))return speaker;
+    if(!strcmp(name,"TOTK_DUALSENSE_LIGHTBAR"))return lightbar;
+    if(!strcmp(name,"TOTK_DUALSENSE_LIGHTBAR_COLOR"))return lightbar_color;
+    if(!strcmp(name,"TOTK_DUALSENSE_LOW_HP_PULSE"))return low_hp_pulse;
+    if(!strcmp(name,"TOTK_DUALSENSE_HAPTIC_HD"))return haptic_hd;
+    if(!strcmp(name,"TOTK_DUALSENSE_HAPTIC_EVENTS"))return haptic_events;
+    if(!strcmp(name,"TOTK_DUALSENSE_HAPTIC_COMBAT"))return haptic_combat;
+    if(!strcmp(name,"TOTK_DUALSENSE_HAPTIC_BACKGROUND"))return haptic_background;
+    if(!strcmp(name,"TOTK_DUALSENSE_HEARTBEAT"))return haptic_heartbeat;
     typedef const char *(*Fn)(const char *);return ((Fn)(base+RVA_cfg_get))(name);
 }
 double cfg_double(const char *name){
@@ -77,7 +87,7 @@ static void play(int side,const HdValue *value){
 }
 static void permit(Cpu *cpu){original_permit(cpu);if(active)ds_native_permit(*host_permit);}
 extern void audio_mixer_render(void *,double);
-static void render(void *renderer,double seconds){if(active)audio_mixer_render(renderer,seconds);else original_render(renderer,seconds);}
+static void render(void *renderer,double seconds){if(active&&audio_mixer_enabled)audio_mixer_render(renderer,seconds);else original_render(renderer,seconds);}
 static void exit_game(int code){if(active)ds_native_shutdown();original_exit(code);}
 static void charge(Cpu *cpu){uint64_t object=cpu->x[0];original_charge(cpu);if(active)ds_native_charge_updated(object);}
 static void map(Cpu *cpu){if(active)ds_native_map_observed(cpu->x[0]);original_map(cpu);}
@@ -144,7 +154,15 @@ __declspec(dllexport) void ZeldaDualSense_Initialize(void){
 #define READ(section,key,def,target) GetPrivateProfileStringW(L##section,L##key,L##def,value,32,ini);WideCharToMultiByte(CP_UTF8,0,value,-1,target,sizeof target,NULL,NULL)
     READ("Feedback","Strength","260",strength);READ("Feedback","Curve","0.45",curve);
     READ("Feedback","SpeakerVolume","100",speaker);READ("Mod","Trace","0",trace);
+    READ("Lightbar","Mode","hp",lightbar);READ("Lightbar","Color","0,0,255",lightbar_color);
+    READ("Lightbar","LowHealthPulse","1",low_hp_pulse);
+    READ("Haptics","Hd","1",haptic_hd);READ("Haptics","Events","1",haptic_events);
+    READ("Haptics","Combat","1",haptic_combat);READ("Haptics","Background","1",haptic_background);
+    READ("Haptics","Heartbeat","1",haptic_heartbeat);
 #undef READ
+    // Diagnostic A/B switch: 0 leaves the runtime's own audio mixer in place. Triggers, HD rumble,
+    // lightbar and map gestures keep working; only speaker/haptic voice capture stops.
+    audio_mixer_enabled=GetPrivateProfileIntW(L"Mod",L"AudioMixer",1,ini);
     host_pad=(void *)(base+RVA_pad);host_block=(void *)(base+RVA_g_block);host_menu=(void *)(base+RVA_g_menu);host_permit=(void *)(base+RVA_vib_allowed);
     if(!find_imports()){log_message("SDL imports differ from the supported build. No hooks installed.");return;}
     if(MH_Initialize()!=MH_OK){log_message("MinHook initialization failed. No hooks installed.");return;}

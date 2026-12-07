@@ -1,12 +1,13 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "host_profile.h"
 
-uint32_t ds_resolved[DS_PRIMARY_COUNT];
+uint32_t ds_resolved[DS_NAME_COUNT];
 typedef struct {uint32_t rva,next;} Address;
 typedef struct {
     HANDLE file,mapping;
@@ -53,18 +54,20 @@ static int wanted(const View *v,const char *name){
     return -1;
 }
 static int has_address(const View *v,uint32_t name,uint32_t rva){
-    if(name>=sizeof ds_names/sizeof ds_names[0])return 0;
+    if(name>=DS_NAME_COUNT)return 0;
     for(uint32_t node=v->heads[name];node;node=v->addresses[node-1].next)if(v->addresses[node-1].rva==rva)return 1;
     return 0;
 }
 static int resolve_profile_symbol(const View *v,uint32_t name,uint32_t *rva){
     if(v->counts[name]==1){*rva=v->addresses[v->heads[name]-1].rva;return 1;}
+#if defined(DS_HAS_G_MENU) && defined(DS_HAS_G_BLOCK)
     if(name==DS_SYM_g_menu && v->counts[DS_SYM_g_block]==1){
         uint32_t block=v->addresses[v->heads[DS_SYM_g_block]-1].rva;
         if(block>=sizeof(uint32_t) && has_address(v,name,block-sizeof(uint32_t))){
             *rva=block-sizeof(uint32_t);return 1;
         }
     }
+#endif
     return 0;
 }
 static int digest(View *v,const void *data,uint32_t size,unsigned char out[32]){
@@ -107,7 +110,7 @@ static int open_view(View *v,const wchar_t *path,char *reason,size_t capacity){
     const uint32_t *string_size=file_at(v,string_at,4);
     if(!symbols || !string_size || *string_size<4 || !file_at(v,string_at,*string_size))goto malformed;
     const char *strings=(const char *)v->bytes+string_at;
-    uint32_t names=(uint32_t)(sizeof ds_names/sizeof ds_names[0]);
+    uint32_t names=DS_NAME_COUNT;
     v->table_size=1;while(v->table_size<names*2)v->table_size*=2;
     v->table=calloc(v->table_size,sizeof *v->table);v->heads=calloc(names,sizeof *v->heads);v->counts=calloc(names,sizeof *v->counts);
     v->address_capacity=count;v->addresses=calloc(count,sizeof *v->addresses);
@@ -153,61 +156,90 @@ static void close_view(View *v){
     if(v->file && v->file!=INVALID_HANDLE_VALUE)CloseHandle(v->file);
 }
 
-int ds_compat_resolve(const wchar_t *path,uintptr_t image,char *reason,size_t capacity){
-    View v={0};v.image=image;int ok=0;unsigned char *scratch=NULL;
-    uint32_t resolved[DS_PRIMARY_COUNT]={0};
-    memset(ds_resolved,0,sizeof ds_resolved);
-    if(!open_view(&v,path,reason,capacity))goto done;
-    uint32_t largest=0;
-    for(unsigned i=0;i<DS_PRIMARY_COUNT;i++){
-        const DsProfile *p=&ds_profiles[i];
-        if(!resolve_profile_symbol(&v,p->symbol,&resolved[i])){snprintf(reason,capacity,"Required symbol missing or ambiguous: %s",ds_names[p->symbol]);goto done;}
-        const IMAGE_SECTION_HEADER *s=section(&v,resolved[i],p->size);
+// When one DLL carries several reviewed runtimes, a failed set must not hide which one it was.
+static void reasonf(char *reason,size_t capacity,const char *label,const char *format,...){
+    int n=0;
+    if(label)n=snprintf(reason,capacity,"[%s] ",label);
+    if(n<0 || (size_t)n>=capacity)return;
+    va_list ap;va_start(ap,format);vsnprintf(reason+n,capacity-(size_t)n,format,ap);va_end(ap);
+}
+
+// One reviewed runtime ABI: resolve its symbols, then check every function and reference fingerprint.
+static int check_set(View *v,const DsProfileSet *set,uint32_t *resolved,unsigned char *scratch,char *reason,size_t capacity){
+    const char *label=DS_PROFILE_SET_COUNT>1 && set->label && set->label[0]?set->label:NULL;
+    memset(resolved,0,DS_NAME_COUNT*sizeof *resolved);
+    for(uint32_t i=0;i<set->count;i++){
+        const DsProfile *p=&ds_profiles[set->first+i];
+        if(!resolve_profile_symbol(v,p->symbol,&resolved[p->symbol])){
+            reasonf(reason,capacity,label,"Required symbol missing or ambiguous: %s",ds_names[p->symbol]);return 0;
+        }
+        const IMAGE_SECTION_HEADER *s=section(v,resolved[p->symbol],p->size);
         if(!s || !(s->Characteristics&IMAGE_SCN_MEM_READ) ||
            (p->kind==1 && !(s->Characteristics&IMAGE_SCN_MEM_EXECUTE)) ||
            (p->kind==2 && (!(s->Characteristics&IMAGE_SCN_MEM_WRITE) || (s->Characteristics&IMAGE_SCN_MEM_EXECUTE))) ||
            (p->kind==3 && (s->Characteristics&(IMAGE_SCN_MEM_WRITE|IMAGE_SCN_MEM_EXECUTE)))){
-            snprintf(reason,capacity,"Invalid section for symbol: %s",ds_names[p->symbol]);goto done;
+            reasonf(reason,capacity,label,"Invalid section for symbol: %s",ds_names[p->symbol]);return 0;
         }
-        if(p->size>largest)largest=p->size;
     }
     uint32_t game_version=0;
-    if(!read_at(&v,resolved[DS_SYM_rt_game_version],&game_version,4) || game_version!=143){
-        snprintf(reason,capacity,"Unsupported guest version; this ABI profile requires TotK 1.4.3.");goto done;
+    if(!read_at(v,resolved[DS_SYM_rt_game_version],&game_version,4) || game_version!=143){
+        reasonf(reason,capacity,label,"Unsupported guest version; this ABI profile requires TotK 1.4.3.");return 0;
     }
-    scratch=malloc(largest);if(!scratch){snprintf(reason,capacity,"Cannot allocate ABI validation buffer.");goto done;}
-    for(unsigned i=0;i<DS_PRIMARY_COUNT;i++){
-        const DsProfile *p=&ds_profiles[i];if(p->kind!=1)continue;
-        if(!read_at(&v,resolved[i],scratch,p->size)){snprintf(reason,capacity,"Cannot read function: %s",ds_names[p->symbol]);goto done;}
+    for(uint32_t i=0;i<set->count;i++){
+        const DsProfile *p=&ds_profiles[set->first+i];if(p->kind!=1)continue;
+        if(!read_at(v,resolved[p->symbol],scratch,p->size)){
+            reasonf(reason,capacity,label,"Cannot read function: %s",ds_names[p->symbol]);return 0;
+        }
         for(uint32_t j=0;j<p->count;j++){
             const DsReference *r=&ds_refs[p->first+j];
             int32_t delta=0;memcpy(&delta,scratch+r->offset,4);
-            int64_t target=(int64_t)resolved[i]+r->end+delta;
-            if(target<0 || target>UINT32_MAX || !section(&v,(uint32_t)target,r->size?r->size:1))goto reference_failed;
+            int64_t target=(int64_t)resolved[p->symbol]+r->end+delta;
+            if(target<0 || target>UINT32_MAX || !section(v,(uint32_t)target,r->size?r->size:1))goto reference_failed;
             if(r->kind==1){
                 int64_t symbol=target-r->addend;
-                if(symbol<0 || symbol>UINT32_MAX || !has_address(&v,r->symbol,(uint32_t)symbol))goto reference_failed;
+                if(symbol<0 || symbol>UINT32_MAX || !has_address(v,r->symbol,(uint32_t)symbol))goto reference_failed;
             }else{
-                const IMAGE_SECTION_HEADER *s=section(&v,(uint32_t)target,r->size);
+                const IMAGE_SECTION_HEADER *s=section(v,(uint32_t)target,r->size);
                 if(!s || (s->Characteristics&(IMAGE_SCN_MEM_WRITE|IMAGE_SCN_MEM_EXECUTE)))goto reference_failed;
                 if(r->kind==2){
                     unsigned char constant[32],hash[32];
-                    if(r->size>sizeof constant || !read_at(&v,(uint32_t)target,constant,r->size) ||
-                       !digest(&v,constant,r->size,hash) || memcmp(hash,r->hash,32))goto reference_failed;
+                    if(r->size>sizeof constant || !read_at(v,(uint32_t)target,constant,r->size) ||
+                       !digest(v,constant,r->size,hash) || memcmp(hash,r->hash,32))goto reference_failed;
                 }
             }
             memset(scratch+r->offset,0,4);
             continue;
 reference_failed:
-            snprintf(reason,capacity,"ABI reference mismatch: %s +0x%x",ds_names[p->symbol],r->offset);goto done;
+            reasonf(reason,capacity,label,"ABI reference mismatch: %s +0x%x",ds_names[p->symbol],r->offset);return 0;
         }
         unsigned char hash[32];
-        if(!digest(&v,scratch,p->size,hash) || memcmp(hash,p->hash,32)){
-            snprintf(reason,capacity,"ABI code mismatch: %s (no hooks installed)",ds_names[p->symbol]);goto done;
+        if(!digest(v,scratch,p->size,hash) || memcmp(hash,p->hash,32)){
+            reasonf(reason,capacity,label,"ABI code mismatch: %s (no hooks installed)",ds_names[p->symbol]);return 0;
         }
     }
-    memcpy(ds_resolved,resolved,sizeof resolved);
-    snprintf(reason,capacity,"Symbol lookup and all %u ABI profiles verified; executable SHA is not used.",(unsigned)DS_PRIMARY_COUNT);ok=1;
+    return 1;
+}
+
+int ds_compat_resolve(const wchar_t *path,uintptr_t image,char *reason,size_t capacity){
+    View v={0};v.image=image;int ok=0;unsigned char *scratch=NULL;
+    uint32_t resolved[DS_NAME_COUNT]={0};
+    memset(ds_resolved,0,sizeof ds_resolved);
+    if(!open_view(&v,path,reason,capacity))goto done;
+    uint32_t largest=0;
+    for(uint32_t s=0;s<DS_PROFILE_SET_COUNT;s++)
+        for(uint32_t i=0;i<ds_profile_sets[s].count;i++){
+            const DsProfile *p=&ds_profiles[ds_profile_sets[s].first+i];
+            if(p->size>largest)largest=p->size;
+        }
+    scratch=malloc(largest);if(!scratch){snprintf(reason,capacity,"Cannot allocate ABI validation buffer.");goto done;}
+    for(uint32_t s=0;s<DS_PROFILE_SET_COUNT;s++){
+        const DsProfileSet *set=&ds_profile_sets[s];
+        if(!check_set(&v,set,resolved,scratch,reason,capacity))continue;
+        memcpy(ds_resolved,resolved,sizeof ds_resolved);
+        snprintf(reason,capacity,"Symbol lookup and all %u ABI profiles verified for runtime %s; executable SHA is not used.",
+                 (unsigned)set->count,set->label && set->label[0]?set->label:set->runtime_commit);
+        ok=1;break;
+    }
 done:
     free(scratch);close_view(&v);return ok;
 }

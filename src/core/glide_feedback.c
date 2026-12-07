@@ -1,13 +1,13 @@
 #include "glide_feedback.h"
+#include "game_actor.h"
 #include <math.h>
 #include <string.h>
 int game_glide_read(uint64_t base,uint64_t action,GlideRead read,GameGlide *v){
     memset(v,0,sizeof *v);
-    uint64_t type=0,p=0,actor=0,name=0,module=0,component=0,owner=0;uint32_t pause=0;char label[7];
+    uint64_t type=0,p=0,actor=0,module=0,component=0,owner=0;
     if(!action || !read(action,&type,8) || type!=base+0x37977c8 ||
        !read(action+8,&p,8) || !p || !read(p+8,&p,8) || !p || !read(p+0x1f8,&actor,8) || !actor ||
-       !read(actor+0x218,&name,8) || !read(name,label,7) || memcmp(label,"Player",7) ||
-       !read(actor+0x5ac,&pause,4) || (pause&0x40) || !read(actor+0x228,&module,8) || !module ||
+       !actor_is(actor,read,"Player") || actor_paused(actor,read) || !read(actor+ACTOR_MODULE,&module,8) || !module ||
        !read(module+0x3a8,&component,8) || !component || !read(component+0x18,&owner,8) || owner!=actor ||
        !read(component+0xb28,v->velocity,sizeof v->velocity))return 0;
     // ExecutePlayerParasailGlide lifecycle, not a jump button or a generic windy sound.

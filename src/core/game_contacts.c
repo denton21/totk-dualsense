@@ -1,20 +1,10 @@
 #include "game_contacts.h"
+#include "game_actor.h"
 #include <math.h>
 #include <string.h>
-
-static int actor_name(uint64_t actor,ContactRead read,char name[64]){
-    uint64_t p=0;
-    return actor && read(actor+0x218,&p,8) && p && read(p,name,64) && memchr(name,0,64);
-}
-static uint64_t actor_link(uint64_t link,ContactRead read){
-    uint64_t entry=0,actor=0;uint32_t generation=0,current=0;
-    if(!read(link+8,&entry,8) || !entry || !read(link+0x10,&generation,4) || generation==UINT32_MAX ||
-       !read(entry+0x48,&current,4) || current!=generation || !read(entry+0x40,&actor,8))return 0;
-    return actor;
-}
 static int contact_material(uint64_t target,uint64_t actor,uint64_t weapon,uint64_t token,ContactRead read){
     uint64_t module=0,hit=0,owner=0,ring=0,records=0;int capacity=0,count=0;
-    if(!read(target+0x228,&module,8) || !module || !read(module+0x428,&hit,8) || !hit ||
+    if(!read(target+ACTOR_MODULE,&module,8) || !module || !read(module+0x428,&hit,8) || !hit ||
        !read(hit+0x18,&owner,8) || owner!=target || !read(hit+0x50,&ring,8) || !ring ||
        !read(ring+8,&capacity,4) || !read(ring+0x18,&count,4) || capacity<0 || capacity>256 || count<0 || count>capacity ||
        !count || !read(ring+0x10,&records,8) || !records)return 0;
@@ -29,9 +19,9 @@ static int contact_material(uint64_t target,uint64_t actor,uint64_t weapon,uint6
 }
 int game_contact_read(uint64_t actor,ContactRead read,GameContactView *v){
     memset(v,0,sizeof *v);
-    char name[64];uint32_t flags=0;uint64_t module=0,equipment=0,owner=0;
-    if(!actor_name(actor,read,name) || strcmp(name,"Player") || !read(actor+0x5ac,&flags,4) || (flags&0x40) ||
-       !read(actor+0x228,&module,8) || !module || !read(module+0x230,&equipment,8) || !equipment ||
+    char name[64];uint64_t module=0,equipment=0,owner=0;
+    if(!actor_name(actor,read,name) || strcmp(name,"Player") || actor_paused(actor,read) ||
+       !read(actor+ACTOR_MODULE,&module,8) || !module || !read(module+0x230,&equipment,8) || !equipment ||
        !read(equipment+0x18,&owner,8) || owner!=actor)return 0;
     // Original EquipmentUser slot 0 is the current melee actor link; generation prevents reused-link matches.
     uint64_t weapon=actor_link(equipment+0x20,read);
@@ -40,7 +30,7 @@ int game_contact_read(uint64_t actor,ContactRead read,GameContactView *v){
     int kind=!strncmp(name,"Weapon_Sword_",13)?1:!strncmp(name,"Weapon_Lsword_",14)?2:!strncmp(name,"Weapon_Spear_",13)?3:0;
     if(!kind)return 1;
     uint64_t hit=0,ring=0,records=0;int capacity=0,count=0;
-    if(!read(weapon+0x228,&module,8) || !module || !read(module+0x428,&hit,8) || !hit ||
+    if(!read(weapon+ACTOR_MODULE,&module,8) || !module || !read(module+0x428,&hit,8) || !hit ||
        !read(hit+0x18,&owner,8) || owner!=weapon || !read(hit+0x58,&ring,8))return 0;
     if(!ring)return 1;
     if(!read(ring+8,&capacity,4) || !read(ring+0x18,&count,4) || capacity<0 || capacity>256 || count<0 || count>capacity)return 0;
@@ -96,9 +86,9 @@ void contact_feedback_render(const ContactFeedback *s,float *pcm,int frames,uint
 
 int game_guard_contact_read(uint64_t actor,ContactRead read,GameGuardContactView *v){
     memset(v,0,sizeof *v);
-    char name[64];uint32_t pause=0;uint64_t module=0,hit=0,owner=0,ring=0,records=0;int capacity=0,count=0;
-    if(!actor_name(actor,read,name) || strcmp(name,"Player") || !read(actor+0x5ac,&pause,4) || (pause&0x40) ||
-       !read(actor+0x228,&module,8) || !module || !read(module+0x428,&hit,8) || !hit ||
+    char name[64];uint64_t module=0,hit=0,owner=0,ring=0,records=0;int capacity=0,count=0;
+    if(!actor_name(actor,read,name) || strcmp(name,"Player") || actor_paused(actor,read) ||
+       !read(actor+ACTOR_MODULE,&module,8) || !module || !read(module+0x428,&hit,8) || !hit ||
        !read(hit+0x18,&owner,8) || owner!=actor || !read(hit+0x50,&ring,8))return 0;
     if(!ring)return 1;
     if(!read(ring+8,&capacity,4) || !read(ring+0x18,&count,4) || capacity<0 || capacity>256 || count<0 || count>capacity)return 0;

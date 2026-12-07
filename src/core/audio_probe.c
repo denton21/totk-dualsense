@@ -21,6 +21,19 @@ static int order(const void *a,const void *b) {
     return x->hash<y->hash?-1:x->hash>y->hash;
 }
 
+// Character speech and dialogue-window sounds are catalogued only to be kept out of
+// haptics and the speaker: no other layer may pick them up.
+static int voice_identity(const char *name){
+    return strstr(name,"Talk") || strstr(name,"Voice");
+}
+// The Player's own elemental state, from the game's burning, shock and frozen sounds.
+static int element_identity(const char *name){
+    if(strstr(name,"DAMAGE_FIRE") || strstr(name,"Fire_Vigorously"))return DS_SOUND_BURN;
+    if(strstr(name,"Ice_Vigorously"))return DS_SOUND_FREEZE;
+    if(strstr(name,"ElectricShock"))return DS_SOUND_SHOCK;
+    return 0;
+}
+
 static BOOL CALLBACK initialize(PINIT_ONCE init,PVOID parameter,PVOID *context) {
     (void)init;(void)parameter;(void)context;
     const char *choice=cfg_get("TOTK_DUALSENSE_AUDIO_TRACE");
@@ -49,6 +62,9 @@ static BOOL CALLBACK initialize(PINIT_ONCE init,PVOID parameter,PVOID *context) 
     while(fgets(line,sizeof line,f)){
         unsigned long long hash,size;unsigned rate,kind;char name[240];
         if(sscanf(line,"%llx\t%llu\t%u\t%u\t%239[^\r\n]",&hash,&size,&rate,&kind,name)!=5 || (kind&255)>=DS_SOUND_COUNT)continue;
+        int element=kind?element_identity(name):0;
+        if(element)kind=(kind&~255)|element;
+        else if(kind && voice_identity(name))kind=(kind&~255)|DS_SOUND_VOICE;
         if(catalog_count==capacity){
             capacity*=2;Identity *next=realloc(catalog,(size_t)capacity*sizeof *catalog);
             if(!next)break;catalog=next;

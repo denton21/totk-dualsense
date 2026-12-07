@@ -14,6 +14,10 @@ from pe_profile import PE
 
 REFERENCE_SHA='fcf9acd58d940c6c70a0ade0c77075470267ee24ccd9170757a2b360e23d5aeb'
 REFERENCE_RUNTIME='ab1dee5bdb9089399b2000880eaa8f702a846f89'
+# Runtime layout family: the audio mixer structure differs between 0.3 and 0.5.
+KNOWN_LAYOUTS={'ab1dee5bdb9089399b2000880eaa8f702a846f89':'0.3',
+               '889da4e742729f9d810d0e6cafd20884b11e566b':'0.5',
+               'a08476d1d70f9b88148bf60b630d14201d849fcb':'0.5'}
 DATA={'pad':8,'g_block':4,'g_menu':4,'vib_allowed':4,'rt_game_version':4}
 
 def profile_symbol(pe,name):
@@ -26,7 +30,10 @@ def profile_symbol(pe,name):
         if candidate in entries:return candidate
     raise ValueError(f'Expected one reviewed symbol {name}, found {len(entries)}')
 
-def generate(exe,llvm,names,reference_sha=REFERENCE_SHA,runtime_commit=REFERENCE_RUNTIME):
+def generate(exe,llvm,names,reference_sha=REFERENCE_SHA,runtime_commit=REFERENCE_RUNTIME,label='',runtime_layout=None):
+    if runtime_layout is None:
+        runtime_layout=KNOWN_LAYOUTS.get(runtime_commit)
+        if runtime_layout is None:raise ValueError('Unknown runtime commit: pass --runtime-layout')
     pe=PE(exe)
     if hashlib.sha256(pe.data).hexdigest()!=reference_sha:raise ValueError('Reference executable SHA-256 does not match --reference-sha256')
     if int.from_bytes(pe.read(pe.symbol('rt_game_version'),4),'little')!=143:raise ValueError('Wrong guest version')
@@ -102,37 +109,66 @@ def generate(exe,llvm,names,reference_sha=REFERENCE_SHA,runtime_commit=REFERENCE
             refs.append(ref)
         if covered!=length:raise ValueError(f'Incomplete function {name}: {covered}/{length}')
         profiles.append({'name':name,'size':length,'kind':'function','hash':hashlib.sha256(code).hexdigest(),'refs':refs})
-    return {'schema':1,'runtime_commit':runtime_commit,'guest_version':143,
-            'reference_sha256':REFERENCE_SHA,'names':all_names,'profiles':profiles}
+    return {'schema':1,'label':label,'runtime_layout':runtime_layout,'runtime_commit':runtime_commit,'guest_version':143,
+            'reference_sha256':reference_sha,'names':all_names,'profiles':profiles}
 
-def emit(profile,out):
-    names=profile['names'];rows=[];refs=[]
-    for entry in profile['profiles']:
-        start=len(refs)
-        for ref in entry.get('refs',[]):
-            digest=ref.get('hash','00'*32)
-            refs.append('{%d,%d,%d,%d,%d,%d,{%s}}' % (ref['offset'],ref['end'],
-                {'symbol':1,'constant':2,'readonly':3}[ref['kind']],ref.get('symbol',0),ref.get('addend',0),ref.get('size',0),
+def emit(profiles,out):
+    """Write one header. profiles: one profile dict or a list of them.
+
+    Every set keeps its own symbol table; the header holds the union of the names so
+    one DLL can carry several reviewed runtimes and select the matching set at start."""
+    if isinstance(profiles,dict):profiles=[profiles]
+    names=[];index={}
+    def name_id(name):
+        if name not in index:index[name]=len(names);names.append(name)
+        return index[name]
+    for profile in profiles:
+        for name in profile['names']:name_id(name)
+    primary=[]
+    for profile in profiles:
+        for entry in profile['profiles']:
+            if entry['name'] not in primary:primary.append(entry['name'])
+    refs=[];rows=[];sets=[]
+    for profile in profiles:
+        local=profile['names'];first=len(rows)
+        for entry in profile['profiles']:
+            start=len(refs)
+            for ref in entry.get('refs',[]):
+                digest=ref.get('hash','00'*32)
+                symbol=name_id(local[ref['symbol']]) if ref['kind']=='symbol' else 0
+                refs.append('{%d,%d,%d,%d,%d,%d,{%s}}' % (ref['offset'],ref['end'],
+                    {'symbol':1,'constant':2,'readonly':3}[ref['kind']],symbol,ref.get('addend',0),ref.get('size',0),
+                    ','.join('0x'+digest[i:i+2] for i in range(0,64,2))))
+            digest=entry.get('hash','00'*32)
+            rows.append('{%d,%d,%d,%d,%d,{%s}}' % (name_id(entry['name']),entry['size'],
+                {'function':1,'data':2,'constant':3}[entry['kind']],start,len(refs)-start,
                 ','.join('0x'+digest[i:i+2] for i in range(0,64,2))))
-        digest=entry.get('hash','00'*32)
-        rows.append('{%d,%d,%d,%d,%d,{%s}}' % (names.index(entry['name']),entry['size'],
-            {'function':1,'data':2,'constant':3}[entry['kind']],start,len(refs)-start,
-            ','.join('0x'+digest[i:i+2] for i in range(0,64,2))))
+        sets.append('{%s,%s,%d,%d}' % (json.dumps(profile.get('label','')),json.dumps(profile.get('runtime_commit','')),first,len(rows)-first))
     text='#pragma once\n#include "compatibility.h"\n'
-    text+='enum {'+','.join('DS_SYM_'+name for name in names[:len(profile['profiles'])])+',DS_PRIMARY_COUNT};\n'
-    text+='extern uint32_t ds_resolved[DS_PRIMARY_COUNT];\n'
-    for name in names[:len(profile['profiles'])]:text+=f'#define RVA_{name} ds_resolved[DS_SYM_{name}]\n'
+    text+='enum {'+','.join(f'DS_SYM_{name}={name_id(name)}' for name in primary)+'};\n'
+    text+=f'enum {{ DS_NAME_COUNT = {len(names)} }};\n'
+    text+='extern uint32_t ds_resolved[DS_NAME_COUNT];\n'
+    for name in primary:text+=f'#define RVA_{name} ds_resolved[DS_SYM_{name}]\n'
+    for name,define in [('g_menu','DS_HAS_G_MENU'),('g_block','DS_HAS_G_BLOCK')]:
+        if name in index:text+=f'#define {define} 1\n'
     text+='static const char *const ds_names[]={'+','.join(json.dumps(n) for n in names)+'};\n'
     text+='static const DsReference ds_refs[]={\n'+',\n'.join(refs)+'\n};\n'
     text+='static const DsProfile ds_profiles[]={\n'+',\n'.join(rows)+'\n};\n'
+    text+='typedef struct { const char *label; const char *runtime_commit; uint32_t first, count; } DsProfileSet;\n'
+    text+='static const DsProfileSet ds_profile_sets[]={\n'+',\n'.join(sets)+'\n};\n'
+    text+=f'#define DS_PROFILE_SET_COUNT {len(sets)}\n'
     out.write_text(text,encoding='ascii')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--reference',required=True,type=Path);p.add_argument('--llvm',required=True,type=Path)
     p.add_argument('--reference-sha256',default=REFERENCE_SHA);p.add_argument('--runtime-commit',default=REFERENCE_RUNTIME)
-    p.add_argument('--old-header',required=True,type=Path);p.add_argument('--out',required=True,type=Path);a=p.parse_args()
-    names=re.findall(r'#define RVA_(\w+) ',a.old_header.read_text())
+    p.add_argument('--label',default='');p.add_argument('--runtime-layout',choices=['0.3','0.5'],default=None)
+    p.add_argument('--old-header',type=Path);p.add_argument('--names-from',type=Path,help='Existing profile JSON to take the symbol names from')
+    p.add_argument('--out',required=True,type=Path);a=p.parse_args()
+    if a.names_from:names=json.loads(a.names_from.read_text(encoding='utf-8'))['names']
+    elif a.old_header:names=re.findall(r'#define RVA_(\w+) ',a.old_header.read_text())
+    else:p.error('--old-header or --names-from is required')
     names.extend(name for name in ['audio_mixer_open','rt_game_version'] if name not in names)
-    profile=generate(a.reference,a.llvm,names,a.reference_sha256,a.runtime_commit)
+    profile=generate(a.reference,a.llvm,names,a.reference_sha256,a.runtime_commit,a.label,a.runtime_layout)
     a.out.write_text(json.dumps(profile,indent=2)+'\n',encoding='utf-8')
     print(f'Generated {len(profile["profiles"])} ABI profiles, {len(profile["names"])} referenced symbol names.')
