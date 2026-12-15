@@ -1,6 +1,6 @@
-# Zelda DualSense — standalone mod 5.0 RC
+# Zelda DualSense — standalone mod 5.0
 
-[English](README.md) · [Скачать версию 5.0 RC](https://github.com/denton21/totk-dualsense/releases/tag/v5.0.0-rc.1)
+[English](README.md) · [Скачать версию 5.0](https://github.com/denton21/totk-dualsense/releases/tag/v5.0.0)
 
 Отдельный нативный мод для Windows-сборки [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp). Подключает DualSense по USB при обычном запуске игры. Файл `totk.exe` остаётся оригинальным.
 
@@ -15,8 +15,8 @@
 ## Совместимость
 
 - Windows x64, DualSense по USB; Bluetooth в этой сборке не проверен.
-- Игра 1.4.3 и совместимый runtime. В исходниках есть отдельные ABI-профили для runtime 0.3.1 (`ab1dee5bdb9089399b2000880eaa8f702a846f89`) и 0.5.1 (`889da4e742729f9d810d0e6cafd20884b11e566b`); сборку нужно делать с профилем для той же версии Setup, что и у игры. DLL для 0.5.x может содержать несколько 0.5-профилей сразу (повторяемый `--profile`): загрузчик проверяет их по порядку и берёт первый подходящий, поэтому одна DLL может работать на 0.5.1 и следующих 0.5.x. У 0.3.1 другая раскладка микшера, это отдельная сборка. Для 0.5.2 нужен свой профиль, сгенерированный из TotK Setup 0.5.2 и установленного exe 0.5.2; готового профиля 0.5.2 пока нет. Работа звука и вибрации проверена на 0.5.1.
-- Для runtime 0.5.1 в сборке учтена новая структура микшера Recomp, включая поток устройства и шестиканальное кольцо вывода.
+- Игра 1.4.3 и совместимый runtime. В исходниках есть отдельные ABI-профили для runtime 0.3.1 (`ab1dee5bdb9089399b2000880eaa8f702a846f89`), 0.5.1 (`889da4e742729f9d810d0e6cafd20884b11e566b`) и 0.5.3 (`63570a36`); сборку нужно делать с профилем для той же версии Setup, что и у игры. Релизная DLL 5.0 содержит оба профиля 0.5 сразу (повторяемый `--profile`): загрузчик проверяет их по порядку и берёт первый подходящий, поэтому одна DLL работает на 0.5.1 и 0.5.3. У 0.3.1 другая раскладка микшера, это отдельная сборка. Для 0.5.2 нужен свой профиль, сгенерированный из TotK Setup 0.5.2 и установленного exe 0.5.2; готового профиля 0.5.2 пока нет. Работа звука и вибрации проверена на 0.5.1; на 0.5.3 проверен запуск (все 40 профилей, 12 игровых и 2 SDL-перехвата).
+- Для runtime 0.5.x в сборке учтена новая структура микшера Recomp, включая поток устройства и шестиканальное кольцо вывода.
 - **Совпадение SHA-256 всего exe больше не требуется.** Адреса функций определяются при запуске; изменения расположения кода учитываются при проверке. Подтверждена работа загрузчика на отдельно перелинкованном exe, где изменились адреса всех 40 основных символов.
 - Нужна таблица символов COFF внутри exe, как в проверенной сборке Setup. Отдельные `totk.map` и PDB не требуются. Exe с удалёнными символами пока не поддерживаются.
 - Изменённые инструкции доступа к структурам, неподходящие функции, неправильные вызовы/константы и другая версия игры отклоняются до установки перехватов. Причина и имя символа записываются в лог. Совместимость с любым компилятором, оптимизацией или новым runtime не гарантируется.
@@ -27,7 +27,7 @@
 ## Установка
 
 1. Закрой игру. Убедись, что это TotK 1.4.3 с подходящим runtime и оригинальным exe без прежней встроенной интеграции DualSense.
-2. Скачай архив для той же версии runtime, что и игра, и распакуй его рядом с `totk.exe`, сохранив структуру ниже. Версия 5.0 RC рассчитана на runtime 0.5.1, beta.2 — на 0.3.1. Исходные архивы **Source code** не предназначены для установки.
+2. Скачай архив для той же версии runtime, что и игра, и распакуй его рядом с `totk.exe`, сохранив структуру ниже. Версия 5.0 рассчитана на runtime 0.5.1 и 0.5.3, beta.2 — на 0.3.1. Исходные архивы **Source code** не предназначены для установки.
 
 ```text
 папка игры/
@@ -88,13 +88,13 @@ LowHealthPulse=1
 python build.py --setup "путь\TotK-Setup-0.3.1-windows" --out "build"
 python build.py --setup "путь\TotK-Setup-0.5.1-windows" --profile compatibility-0.5.1.json --out "build-0.5.1"
 # Одна DLL для нескольких 0.5.x: повтори --profile (у всех должна быть раскладка 0.5)
-python build.py --setup "путь\TotK-Setup-0.5.2-windows" --profile compatibility-0.5.1.json --profile compatibility-0.5.2.json --out "build-0.5.x"
+python build.py --setup "путь\TotK-Setup-0.5.3-windows" --profile compatibility-0.5.1.json --profile compatibility-0.5.3.json --out "build-0.5.x"
 ```
 
 Новый профиль runtime генерируется из его собственного `totk.exe` (с COFF-символами) и соответствующего Setup:
 
 ```powershell
-python make_profile.py --reference "путь\totk.exe" --reference-sha256 "<sha256 totk.exe>" --llvm "путь\TotK-Setup-0.5.2-windows\llvm" --names-from compatibility-0.5.1.json --runtime-commit "<commit runtime>" --runtime-layout 0.5 --label 0.5.2 --out compatibility-0.5.2.json
+python make_profile.py --reference "путь\totk.exe" --reference-sha256 "<sha256 totk.exe>" --llvm "путь\TotK-Setup-0.5.3-windows\llvm\bin" --names-from compatibility-0.5.1.json --runtime-commit "<commit runtime>" --runtime-layout 0.5 --label 0.5.3 --out compatibility-0.5.3.json
 ```
 
 Результат: `build/release/version.dll` и `build/release/ZeldaDualSense/`. Игровые объектные файлы в DLL не линкуются. Для проверок ядра и PE/COFF без игровых файлов: `python test.py --clang "путь\llvm\bin\clang.exe" --out "build\tests"`.

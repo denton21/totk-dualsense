@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 from make_profile import emit
 
-VERSION = '5.0.0-rc.1'
+VERSION = '5.0.0'
 MODULES = ['native_dualsense','hd_rumble','bow_feedback','game_combat','game_contacts','game_results',
            'glide_feedback','sound_owner','vehicle_feedback','event_haptics','audio_probe',
            'map_gestures','game_map','game_health','hp_light','heal_feedback','heartbeat','effect_report','limiter','haptic_mix','audio_mixer']
