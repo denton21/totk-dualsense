@@ -21,6 +21,8 @@ CASES={
     'vehicle':('vehicle_feedback','test_vehicle'),
     'hmix':('haptic_mix+limiter','test_haptic_mix'),
     'events':('event_haptics','test_event_haptics'),
+    'link':('dualsense_link','test_link'),
+    'bt':('bt_audio','test_bt_audio'),
     'gestures':('map_gestures','test_map_gestures'),
     'map':('game_map','test_game_map'),
     'catalog':('audio_probe','test_audio_probe'),

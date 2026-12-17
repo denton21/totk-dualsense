@@ -9,8 +9,8 @@ import subprocess
 import zipfile
 from make_profile import emit
 
-VERSION = '5.0.0'
-MODULES = ['native_dualsense','hd_rumble','bow_feedback','game_combat','game_contacts','game_results',
+VERSION = '5.1.0'
+MODULES = ['native_dualsense','dualsense_link','bt_audio','hd_rumble','bow_feedback','game_combat','game_contacts','game_results',
            'glide_feedback','sound_owner','vehicle_feedback','event_haptics','audio_probe',
            'map_gestures','game_map','game_health','hp_light','heal_feedback','heartbeat','effect_report','limiter','haptic_mix','audio_mixer']
 HOOKS = ['poll_merged','input_rumble','play','ov_vib_permit','audio_mixer_render','plat_exit',

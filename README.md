@@ -2,11 +2,11 @@
 
 **Adaptive triggers, detailed haptics, controller audio and touchpad map gestures for TotK PC Recomp.**
 
-[Download 5.0](https://github.com/denton21/totk-dualsense/releases/tag/v5.0.0) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
+[Releases](https://github.com/denton21/totk-dualsense/releases) · [Русская инструкция](README.ru.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
 
 A standalone Windows DLL mod for [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp). Extract next to the original `totk.exe` and launch the game normally. No replacement game executable or external controller app is required.
 
-> **Release 5.0.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. One DLL carries reviewed ABI profiles for runtime **0.5.1** and **0.5.3**. Runtime 0.5.1 sound and haptic output are confirmed in game; the 0.5.3 profile passes startup validation (12 game hooks + 2 SDL import hooks). Broader feature regression is ongoing.
+> **Release 5.1.0.** Functions are resolved from the executable's symbols and checked against relocation-independent ABI fingerprints. There is no whole-executable SHA requirement. One DLL carries reviewed ABI profiles for runtime **0.5.1** and **0.5.3** and accepts DualSense over **USB or Bluetooth**, with the full feature set on both transports: adaptive triggers, HP lightbar, touchpad map gestures, HD/event haptics, rumble and speaker audio. Over Bluetooth the speaker and haptics travel as HID audio reports (`0x36`: 3 kHz stereo haptics + 200-byte Opus speaker frames); `libopus-0.dll` is loaded dynamically at runtime, and if it is missing Bluetooth falls back to haptics-only reports (`0x32`) with speaker audio off. Runtime 0.5.1 sound and haptic output are confirmed over USB in game; the 0.5.3 profile passes startup validation (12 game hooks + 2 SDL import hooks). Physical Bluetooth speaker/haptic playback on a real DualSense is still awaiting a controller test.
 
 ## Features
 
@@ -26,8 +26,8 @@ Accepted tuning is retained: footsteps **0.50**, atmospheric wind **0.04**, spea
 
 ## Compatibility
 
-- Windows x64, USB DualSense. Bluetooth and DualSense Edge have not been validated.
-- Game **1.4.3** with a compatible TotK PC Recomp runtime. This source tree has separate reviewed ABI profiles for runtime **0.3.1** (`ab1dee5bdb9089399b2000880eaa8f702a846f89`), **0.5.1** (`889da4e742729f9d810d0e6cafd20884b11e566b`) and **0.5.3** (`63570a36`); build with the profile matching the setup used for the target install. The 5.0 release DLL embeds both 0.5 profiles at once (`--profile` repeated): the loader validates them in order and uses the first that matches, so one DLL serves 0.5.1 and 0.5.3. 0.3.1 has a different mixer layout and remains a separate build. Runtime **0.5.2** needs its own profile generated from TotK Setup 0.5.2 and the installed 0.5.2 executable; no 0.5.2 profile is included yet. SDL **3.4.18** was tested on 0.3.1.
+- Windows x64, DualSense over USB or Bluetooth, with the same feature set on both transports. Adaptive triggers, HP lightbar and touchpad map gestures use SDL enhanced reports (SDL 3.2+, on by default; the 0.5.3 setup ships SDL **3.4.20**). Speaker audio and HD/event haptics use the 4-channel USB audio stream over USB, and HID audio reports over Bluetooth (`0x36`: 3 kHz stereo haptics + CBR 160 kbps Opus speaker frames, 512 input frames per 10.667 ms block; `0x32` haptics-only fallback when Opus is unavailable). Bluetooth speaker audio loads the runtime's `libopus-0.dll` dynamically (the 0.5.3 setup places it next to `totk.exe`); the mod DLL has no load-time Opus dependency and USB mode does not need it. DualSense Edge has not been validated.
+- Game **1.4.3** with a compatible TotK PC Recomp runtime. This source tree has separate reviewed ABI profiles for runtime **0.3.1** (`ab1dee5bdb9089399b2000880eaa8f702a846f89`), **0.5.1** (`889da4e742729f9d810d0e6cafd20884b11e566b`) and **0.5.3** (`63570a36`); build with the profile matching the setup used for the target install. The 5.1.0 release DLL embeds both 0.5 profiles at once (`--profile` repeated): the loader validates them in order and uses the first that matches, so one DLL serves 0.5.1 and 0.5.3. 0.3.1 has a different mixer layout and remains a separate build. Runtime **0.5.2** needs its own profile generated from TotK Setup 0.5.2 and the installed 0.5.2 executable; no 0.5.2 profile is included yet. SDL **3.4.18** was tested on 0.3.1.
 - Runtime **0.5.x** has a separate mixer layout in the mod build, including its device worker and six-channel output ring.
 - A COFF symbol table in `totk.exe`, as supplied by the tested setup build. Stripped executables are currently unsupported; no map or PDB file is needed.
 - The mod finds functions and globals by name, then validates 40 code/data profiles. Calls, global references, constants and structure-access instructions are checked; link-dependent displacements are normalized. Checks run once at startup, outside PCM generation and the game loop.
@@ -40,7 +40,7 @@ The `reference_sha256` in `compatibility.json` records the provenance of the pro
 ## Install
 
 1. Close the game and check compatibility above.
-2. Download a ZIP built for the same runtime as the target install from [Releases](https://github.com/denton21/totk-dualsense/releases). Release 5.0 targets runtimes 0.5.1 and 0.5.3; beta.2 targets runtime 0.3.1. The automatic **Source code** archives are for developers.
+2. Download a ZIP built for the same runtime as the target install from [Releases](https://github.com/denton21/totk-dualsense/releases). Release 5.1.0 targets runtimes 0.5.1 and 0.5.3; beta.2 targets runtime 0.3.1. The automatic **Source code** archives are for developers.
 3. Extract the mod ZIP into the directory containing `totk.exe`:
 
 ```text
@@ -55,8 +55,10 @@ game/
     └── licenses/
 ```
 
-4. Connect DualSense by USB and run your usual game shortcut.
-5. Check `ZeldaDualSense/ZeldaDualSense.log` for `ACTIVE` and 12 game hooks. Controller detection, catalog loading, speaker audio and USB output are reported separately in the game's log.
+4. Connect DualSense by USB or Bluetooth and run your usual game shortcut.
+5. Check `ZeldaDualSense/ZeldaDualSense.log` for `ACTIVE` and 12 game hooks. Controller detection, catalog loading and the active output mode (4-channel USB stream or Bluetooth HID audio sync) are reported separately in the game's log.
+
+Bluetooth speaker audio reads `libopus-0.dll` from the game folder at runtime. It is not included in the mod ZIP; the 0.5.3 setup already ships it next to `totk.exe`. Without that DLL the mod still loads and Bluetooth haptics/rumble work through `0x32` reports, with speaker audio disabled and a note in the game log.
 
 Installation does not require changing `totk.exe`, `SDL3.dll`, `totk.ini` or saves. If another mod supplies `version.dll`, do not overwrite it: proxy chaining is not implemented. If you used an older executable with embedded DualSense code, restore your own original executable first.
 
@@ -86,7 +88,7 @@ Color=0,0,255    ; R,G,B for static
 LowHealthPulse=1
 ```
 
-Haptic groups take 0-2. The haptic output is limited per band (low/high) after a DC blocker, and the log reports per-source RMS and band gains every 10 seconds. Healing and a new heart container get their own soft rising texture, a low-health heartbeat quickens as HP falls (`Heartbeat=1`), and elemental states of the player (burning, frozen, shocked) have their own textures. The HP lightbar stays readable in menus and cutscenes. Speech and dialogue never produce haptics or speaker output: catalog entries named Talk or Voice are classified as voice and dropped.
+Haptic groups take 0-2. The haptic output is limited per band (low/high) after a DC blocker, and the log reports per-source RMS and band gains every 10 seconds. Healing and a new heart container get their own soft rising texture, a low-health heartbeat quickens as HP falls (`Heartbeat=1`), and elemental states of the player (burning, frozen, shocked) have their own textures. The HP lightbar stays readable in menus and cutscenes. Speech and dialogue never produce haptics or speaker output: catalog entries named Talk or Voice are classified as voice and dropped. Over Bluetooth the same HD haptic, event and speaker layers are packed into HID audio reports (`0x36`) at the USB block rate, using the same 4-channel render, limiter and event pipeline; `libopus-0.dll` supplies the speaker Opus encoder. If Opus cannot be loaded, Bluetooth automatically falls back to `0x32` haptics-only reports: triggers, lightbar, map gestures, HD/event haptics and rumble keep working, and only speaker audio is skipped.
 
 These values apply to the mod's output; the game's settings file is not rewritten. Restart to apply changes. `Trace=1` enables additional event diagnostics.
 
@@ -124,5 +126,6 @@ Independent project; not an official Nintendo, Sony or upstream recomp release. 
 - [TotK PC Recomp](https://github.com/valentderah/totk-pc-recomp), MIT.
 - `audio_mixer.c` retains upstream attribution to MacNativeGames and Ryujinx contributors.
 - [MinHook 1.3.4](https://github.com/TsudaKageyu/minhook/tree/v1.3.4), BSD. One local change lets a trampoline stop before an AVX instruction once its jump prefix is complete; it does not add general AVX relocation support.
+- Bluetooth audio report formats and timing follow publicly documented DualSense protocol findings (SAxense, DS5Dongle) and SDL's HIDAPI DualSense handling. The implementation in `bt_audio.c` is original and links no code from those projects; Opus is used through the runtime's `libopus-0.dll`.
 
 See [LICENSE](LICENSE) and `third_party/` for notices.

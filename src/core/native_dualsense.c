@@ -29,6 +29,8 @@
 #include "map_gestures.h"
 #include "input_map.h"
 #include "effect_report.h"
+#include "dualsense_link.h"
+#include "bt_audio.h"
 #include "limiter.h"
 
 static SRWLOCK output_lock = SRWLOCK_INIT, source_lock = SRWLOCK_INIT;
@@ -40,8 +42,14 @@ static float min_hz[2] = {1250,1250}, max_hz[2];
 static int allowed = 1, shutdown_started;
 static SDL_Gamepad *owner;
 static SDL_AudioStream *audio;
+static SDL_hid_device *bt_hid;
+static DsBtStream bt_stream;
+static int attached_mode = -1, bt_warned;
 static int audio_ref, previous_active, previous_bow = -99, registered_exit;
 static uint64_t next_open, next_stats, audio_frames;
+static uint64_t bt_next_open, bt_render_at, bt_skipped_blocks, bt_write_errors, bt_open_warn_at, bt_write_warn_at, bt_reports_sent;
+enum { BT_MAX_BLOCKS_PER_TICK = 6, BT_LAG_RESET_NS = 150000000 };
+enum { BT_BLOCK_NS = (uint64_t)DS_BT_BLOCK_FRAMES * 1000000000ull / 48000ull };
 static BowTotkCache player;
 static Uint8 last_effect[47];
 static int effect_valid;
@@ -62,7 +70,7 @@ static unsigned sound_read,sound_count;
 static volatile LONG64 discarded_frames;
 static DsLimiter speaker_limiter={1};
 static HapticMix haptic_mix;
-enum { HAPTIC_BLOCK = 480 };
+enum { HAPTIC_BLOCK = 512 };
 static float haptic_source[HAPTIC_SOURCE_COUNT][HAPTIC_BLOCK * 4];
 static float haptic_group[HAPTIC_GROUP_COUNT] = {1, 1, 1, 1};
 static int haptics_set;
@@ -277,11 +285,12 @@ void ds_native_permit(int permitted) {
     ReleaseSRWLockExclusive(&source_lock);
 }
 
-static int is_dualsense(SDL_Gamepad *p) {
-    if (!p || !SDL_GamepadConnected(p) || SDL_GetGamepadVendor(p) != 0x054c) return 0;
-    Uint16 product = SDL_GetGamepadProduct(p);
-    return (product == 0x0ce6 || product == 0x0df2) && SDL_GetGamepadConnectionState(p) == SDL_JOYSTICK_CONNECTION_WIRED;
+static int link_mode(SDL_Gamepad *p) {
+    if (!p || !SDL_GamepadConnected(p)) return DS_LINK_NONE;
+    return ds_link_mode((int)SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p),
+                        (int)SDL_GetGamepadConnectionState(p));
 }
+static int is_dualsense(SDL_Gamepad *p) { return link_mode(p) != DS_LINK_NONE; }
 
 // HP lightbar through SDL's own LED path, independent of the controller's audio stream. Re-sent once a second:
 // SDL rebuilds the pad's effects on enhanced-mode changes, and the neutral packet on focus loss clears the LEDs.
@@ -391,6 +400,65 @@ static void open_audio(SDL_Gamepad *p) {
     SDL_free(ids);
 }
 
+static int bt_hid_write(void *user, const uint8_t *data, size_t len) {
+    SDL_hid_device *dev = (SDL_hid_device *)user;
+    // Windows hidapi pads short reports to the largest output report length (547
+    // for Bluetooth DualSense) and returns that padded write length on success.
+    int written = SDL_hid_write(dev, data, len);
+    return written >= (int)len ? 0 : -1;
+}
+
+static void close_bluetooth_output(int flush_silence) {
+    if (bt_hid) {
+        ds_bt_stream_stop(&bt_stream, flush_silence);
+        SDL_hid_close(bt_hid);
+        bt_hid = NULL;
+    }
+    memset(&bt_stream, 0, sizeof bt_stream);
+    bt_render_at = 0;
+}
+
+// Opens a second shared handle to the pad's HID path; SDL's own handle keeps reading input.
+static int open_bluetooth_output(SDL_Gamepad *p, uint64_t now) {
+    const char *path = SDL_GetGamepadPath(p);
+    if (!path || !*path) {
+        bt_next_open = now + 500000000ull;
+        if (now >= bt_open_warn_at) {
+            bt_open_warn_at = now + 10000000000ull;
+            rt_log("dualsense Bluetooth audio: SDL_GetGamepadPath returned no HID path (%s)", SDL_GetError());
+        }
+        return 0;
+    }
+    SDL_hid_device *dev = SDL_hid_open_path(path);
+    if (!dev) {
+        bt_next_open = now + 500000000ull;
+        if (now >= bt_open_warn_at) {
+            bt_open_warn_at = now + 10000000000ull;
+            rt_log("dualsense Bluetooth audio: cannot open HID path %s (%s); retrying", path, SDL_GetError());
+        }
+        return 0;
+    }
+    if (ds_bt_stream_start(&bt_stream, bt_hid_write, dev, 1) != 0) {
+        SDL_hid_close(dev);
+        memset(&bt_stream, 0, sizeof bt_stream);
+        bt_next_open = now + 500000000ull;
+        if (now >= bt_open_warn_at) {
+            bt_open_warn_at = now + 10000000000ull;
+            rt_log("dualsense Bluetooth audio: HID report write failed while priming; retrying");
+        }
+        return 0;
+    }
+    bt_hid = dev;
+    bt_render_at = now;
+    if (bt_stream.audio_mode) {
+        rt_log("dualsense native: Bluetooth audio stream ready (0x36: 3 kHz stereo haptics + 200-byte Opus speaker at 160 kbps, 512 frames/block); full parity with USB");
+    } else {
+        rt_log("dualsense native: Opus encoder unavailable (error %d); Bluetooth falls back to 0x32 haptics-only reports: HD/event haptics and rumble work, speaker audio off",
+               bt_stream.opus_error);
+    }
+    return 1;
+}
+
 static void release_output(void) {
     InterlockedExchange(&sound_live,0);
     InterlockedExchange(&world_live,0);
@@ -400,6 +468,7 @@ static void release_output(void) {
         SDL_SendGamepadEffect(owner,e,sizeof e);
         SDL_RumbleGamepad(owner,0,0,0);
     }
+    close_bluetooth_output(1);
     if (audio) SDL_ClearAudioStream(audio);
     AcquireSRWLockExclusive(&sound_lock);sound_count=0;sound_read=0;ReleaseSRWLockExclusive(&sound_lock);
     hd_quiet(&synth); effect_valid = 0; previous_active = 0;
@@ -421,17 +490,100 @@ static void release_output(void) {
     touch_clear();native_active=0;light_valid=0;
 }
 
+// Renders one shared 4-channel block (speaker on ch 0/1, haptic actuators on ch 2/3) for
+// both transports: USB pushes it to the SDL audio stream, Bluetooth packs reports 0x36/0x32.
+static void render_output_block(float *pcm, int frames, uint64_t now, uint64_t render_at, int world,
+                                float strength, float curve, int rumble_on, int bow, int charge_valid,
+                                float charge, int game_has_input) {
+    memset(pcm, 0, sizeof(float) * 4 * (size_t)frames);
+    for (int s = 0; s < HAPTIC_SOURCE_COUNT; s++) memset(haptic_source[s], 0, sizeof(float) * 4 * (size_t)frames);
+    hd_render(&synth, haptic_source[HAPTIC_SOURCE_HD], frames, render_at, rumble_on ? strength : 0, curve);
+    bow_feedback_render(&bow_feedback, haptic_source[HAPTIC_SOURCE_BOW], frames, render_at,
+                        rumble_on && bow_resists(bow, game_has_input, 1) && charge_valid, charge,
+                        rumble_on ? (uint64_t)InterlockedCompareExchange64(&shot_event, 0, 0) : 0);
+    if (rumble_on && world) damage_render(haptic_source[HAPTIC_SOURCE_DAMAGE], frames, render_at, damage_at, damage_severity);
+    if (rumble_on && world) combat_feedback_render(&combat_feedback, haptic_source[HAPTIC_SOURCE_COMBAT], frames, render_at);
+    if (rumble_on && world) contact_feedback_render(&contact_feedback, haptic_source[HAPTIC_SOURCE_CONTACT], frames, render_at);
+    if (rumble_on && world) guard_contact_render(&guard_contact_feedback, haptic_source[HAPTIC_SOURCE_GUARD], frames, render_at);
+    if (rumble_on && world) result_feedback_render(&result_feedback, haptic_source[HAPTIC_SOURCE_RESULT], frames, render_at);
+    if (rumble_on && world) glide_feedback_render(&glide_feedback, haptic_source[HAPTIC_SOURCE_GLIDE], frames, render_at);
+    if (rumble_on && world) vehicle_feedback_render(&vehicle_feedback, haptic_source[HAPTIC_SOURCE_VEHICLE], frames, render_at);
+    if (rumble_on) heal_feedback_render(&heal_feedback, haptic_source[HAPTIC_SOURCE_HEAL], frames, render_at);
+    if (rumble_on) heartbeat_render(&heartbeat, haptic_source[HAPTIC_SOURCE_HEART], frames, render_at);
+    sound_render(pcm, haptic_source[HAPTIC_SOURCE_EVENT], frames, rumble_on ? strength / 2.6f : 0);
+    int foreground_event = (damage_at && now >= damage_at && now - damage_at < 260000000ull) ||
+        (guard_contact_feedback.result == 2 && guard_contact_feedback.impact_at && now >= guard_contact_feedback.impact_at &&
+         now - guard_contact_feedback.impact_at < 160000000ull);
+    for (int i = 0; i < frames; i++) {
+        float target = foreground_event ? .4f : 1, step = .6f / (48000.f * (foreground_event ? .005f : .1f));
+        background_gain = background_gain > target ? fmaxf(target, background_gain - step) : fminf(target, background_gain + step);
+        for (int side = 0; side < 2; side++) {
+            float value = 0;
+            for (int s = 0; s < HAPTIC_SOURCE_COUNT; s++) {
+                float duck = (s == HAPTIC_SOURCE_GLIDE || s == HAPTIC_SOURCE_VEHICLE) ? background_gain : 1;
+                value += haptic_source[s][4 * i + 2 + side] * haptic_group[haptic_group_of[s]] * duck;
+            }
+            pcm[4 * i + 2 + side] += value;
+        }
+    }
+    haptic_mix_process(&haptic_mix, pcm, frames);
+    for (int s = 0; s < HAPTIC_SOURCE_COUNT; s++) {
+        double energy = 0;
+        for (int i = 0; i < frames; i++) for (int side = 0; side < 2; side++) {
+            float value = haptic_source[s][4 * i + 2 + side] * haptic_group[haptic_group_of[s]];
+            energy += value * value;
+        }
+        haptic_rms_sum[s] += sqrt(energy / ((double)frames * 2));
+        haptic_rms_count++;
+    }
+    for (int i = 0; i < frames; i++) for (int side = 0; side < 2; side++)
+        haptic_peak[side] = fmaxf(haptic_peak[side], fabsf(pcm[4 * i + 2 + side]));
+    if (glide_feedback.active) {
+        float band_min = fminf(fminf(haptic_mix.limiter[0][0].gain, haptic_mix.limiter[0][1].gain),
+                               fminf(haptic_mix.limiter[1][0].gain, haptic_mix.limiter[1][1].gain));
+        for (int i = 0; i < frames; i++) for (int side = 0; side < 2; side++) {
+            double value = haptic_source[HAPTIC_SOURCE_GLIDE][4 * i + 2 + side] * haptic_group[HAPTIC_GROUP_BACKGROUND] * background_gain;
+            glide_raw_energy[side] += value * value;
+            glide_output_energy[side] += value * value;
+        }
+        glide_pcm_frames += (uint64_t)frames;
+        glide_limiter_min = fminf(glide_limiter_min, band_min);
+    }
+}
+
 void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
     const char *choice = cfg_get("TOTK_DUALSENSE_NATIVE");
     if (choice && !strcmp(choice,"0")) {ds_native_detach(p);return;}
     AcquireSRWLockExclusive(&output_lock);
-    if (shutdown_started || !is_dualsense(p)) { ReleaseSRWLockExclusive(&output_lock); return; }
+    int mode = link_mode(p);
+    if (shutdown_started || mode == DS_LINK_NONE) { ReleaseSRWLockExclusive(&output_lock); return; }
     if (!registered_exit) {
         atexit(ds_native_shutdown); registered_exit = 1;
         rt_log("dualsense native 3.3: doubled continuous glider, measured motion texture, foreground priority; steps 0.50, wind minimal");
         rt_log("dualsense touch: %d pad(s), %d simultaneous fingers",SDL_GetNumGamepadTouchpads(p),SDL_GetNumGamepadTouchpadFingers(p,0));
     }
     uint64_t now = kern_now_ns();
+    if (owner != p || attached_mode != mode) {
+        if (audio) {
+            release_output();
+            SDL_DestroyAudioStream(audio);
+            audio = NULL;
+        } else if (owner) {
+            release_output();
+        }
+        owner = p;
+        attached_mode = mode;
+        bt_warned = 0;
+        next_open = 0;
+        bt_next_open = 0;
+        effect_valid = 0;
+        light_valid = 0;
+        if (mode == DS_LINK_BLUETOOTH) {
+            rt_log("dualsense native: Bluetooth link; HID audio sync (3 kHz haptics + Opus speaker), adaptive triggers, HP lightbar, touchpad map gestures");
+            if (!SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, true))
+                rt_log("dualsense native: SDL_JOYSTICK_ENHANCED_REPORTS is off; SDL cannot provide Bluetooth rumble/effects/lightbar/touchpad");
+        }
+    }
     if(InterlockedCompareExchange(&trace_audio,0,0) && now>=next_map_note){
         GameMapView view;
         int map_active=current_map(now,&view);
@@ -475,7 +627,7 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
         heartbeat_enabled=!beat || atoi(beat);
         haptics_set=1;
     }
-    if (!audio && now >= next_open) { open_audio(p); next_open = now + 3000000000ull; }
+    if (ds_link_uses_sdl_stream(mode) && !audio && now >= next_open) { open_audio(p); next_open = now + 3000000000ull; }
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
     int bow = bow_state_totk143(MOD_MAIN_BASE,0x3add238,ACTOR_NAME,read_guest,&player);
@@ -575,7 +727,8 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
         ReleaseSRWLockExclusive(&output_lock); return;
     }
     previous_active = 1;
-    InterlockedExchange(&sound_live,audio!=NULL);
+    if (mode == DS_LINK_BLUETOOTH && !bt_hid && now >= bt_next_open) open_bluetooth_output(p, now);
+    InterlockedExchange(&sound_live, audio != NULL || bt_hid != NULL);
     if(bow==BOW_PAUSED)InterlockedExchange64(&shot_event,0);
     AcquireSRWLockShared(&source_lock);
     int game_permitted=allowed;
@@ -584,10 +737,11 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
         else { HdValue silent={0,160,0,320}; hd_set(&synth,side,&silent,now); }
     }
     if (now >= next_stats) {
-        rt_log("dualsense native: original HD values L=%llu (%llu nonzero, %.1f..%.1f Hz), R=%llu (%llu nonzero, %.1f..%.1f Hz); USB frames=%llu",
+        rt_log("dualsense native: original HD values L=%llu (%llu nonzero, %.1f..%.1f Hz), R=%llu (%llu nonzero, %.1f..%.1f Hz); stream frames=%llu; Bluetooth skipped %llu blocks, %llu write errors, %llu blocks sent",
                (unsigned long long)source_count[0],(unsigned long long)nonzero_count[0],min_hz[0],max_hz[0],
-               (unsigned long long)source_count[1],(unsigned long long)nonzero_count[1],min_hz[1],max_hz[1],(unsigned long long)audio_frames);
-        rt_log("dualsense USB levels: speaker peak %.4f, haptics L %.4f R %.4f; %llu nonzero speaker frames",speaker_peak,haptic_peak[0],haptic_peak[1],(unsigned long long)speaker_frames);
+               (unsigned long long)source_count[1],(unsigned long long)nonzero_count[1],min_hz[1],max_hz[1],(unsigned long long)audio_frames,
+               (unsigned long long)bt_skipped_blocks,(unsigned long long)bt_write_errors,(unsigned long long)bt_reports_sent);
+        rt_log("dualsense audio levels: speaker peak %.4f, haptics L %.4f R %.4f; %llu nonzero speaker frames",speaker_peak,haptic_peak[0],haptic_peak[1],(unsigned long long)speaker_frames);
         rt_log("dualsense events: steps %ld land %ld climb %ld swim %ld glide %ld; abilities %ld/%ld/%ld/%ld; UI %ld pickup %ld; trimmed late audio %llu frames",
                audio_events[DS_SOUND_STEP],audio_events[DS_SOUND_LAND],audio_events[DS_SOUND_CLIMB],audio_events[DS_SOUND_SWIM],audio_events[DS_SOUND_GLIDE],
                audio_events[DS_SOUND_ULTRAHAND],audio_events[DS_SOUND_RECALL],audio_events[DS_SOUND_FUSE],audio_events[DS_SOUND_ASCEND],
@@ -620,72 +774,54 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
         if (!effect_valid || memcmp(effect.data,last_effect,sizeof effect.data) || now>=effect_at+1000000000ull) {
             if (SDL_SendGamepadEffect(p,effect.data,sizeof effect.data)) {
                 memcpy(last_effect,effect.data,sizeof effect.data);effect_valid=1;effect_packets++;effect_at=now;
+            } else if (mode == DS_LINK_BLUETOOTH && !bt_warned) {
+                bt_warned=1;
+                rt_log("dualsense native: SDL rejected the Bluetooth effect report: %s",SDL_GetError());
             }
         }
     }
+    float strength=(float)cfg_double("TOTK_RUMBLE_STRENGTH")/100;
+    float curve=(float)cfg_double("TOTK_RUMBLE_CURVE");
+    const char *rumble=cfg_get("TOTK_RUMBLE");
+    int rumble_on=game_permitted && strength>0 && (!rumble || strcmp(rumble,"0"));
     if (audio) {
         int queued=SDL_GetAudioStreamQueued(audio);
         if (queued<0 || queued>48000*16/5) {
-            release_output(); SDL_DestroyAudioStream(audio); audio=NULL; owner=NULL;
+            release_output(); SDL_DestroyAudioStream(audio); audio=NULL;
         } else {
             int frames=480-queued/16;
             if (frames>0) {
                 float pcm[480*4];
-                memset(pcm,0,sizeof(float)*4*(size_t)frames);
-                for(int s=0;s<HAPTIC_SOURCE_COUNT;s++)memset(haptic_source[s],0,sizeof(float)*4*(size_t)frames);
-                float strength=(float)cfg_double("TOTK_RUMBLE_STRENGTH")/100;
-                float curve=(float)cfg_double("TOTK_RUMBLE_CURVE");
-                const char *rumble=cfg_get("TOTK_RUMBLE");
-                int rumble_on=game_permitted && strength>0 && (!rumble || strcmp(rumble,"0"));
                 uint64_t render_at=now+(uint64_t)queued*1000000000ull/(48000*16);
-                hd_render(&synth,haptic_source[HAPTIC_SOURCE_HD],frames,render_at,rumble_on?strength:0,curve);
-                bow_feedback_render(&bow_feedback,haptic_source[HAPTIC_SOURCE_BOW],frames,render_at,
-                                    rumble_on && bow_resists(bow,game_has_input,1) && charge_valid,charge,
-                                    rumble_on?(uint64_t)InterlockedCompareExchange64(&shot_event,0,0):0);
-                if(rumble_on && world)damage_render(haptic_source[HAPTIC_SOURCE_DAMAGE],frames,render_at,damage_at,damage_severity);
-                if(rumble_on && world)combat_feedback_render(&combat_feedback,haptic_source[HAPTIC_SOURCE_COMBAT],frames,render_at);
-                if(rumble_on && world)contact_feedback_render(&contact_feedback,haptic_source[HAPTIC_SOURCE_CONTACT],frames,render_at);
-                if(rumble_on && world)guard_contact_render(&guard_contact_feedback,haptic_source[HAPTIC_SOURCE_GUARD],frames,render_at);
-                if(rumble_on && world)result_feedback_render(&result_feedback,haptic_source[HAPTIC_SOURCE_RESULT],frames,render_at);
-                if(rumble_on && world)glide_feedback_render(&glide_feedback,haptic_source[HAPTIC_SOURCE_GLIDE],frames,render_at);
-                if(rumble_on && world)vehicle_feedback_render(&vehicle_feedback,haptic_source[HAPTIC_SOURCE_VEHICLE],frames,render_at);
-                if(rumble_on)heal_feedback_render(&heal_feedback,haptic_source[HAPTIC_SOURCE_HEAL],frames,render_at);
-                if(rumble_on)heartbeat_render(&heartbeat,haptic_source[HAPTIC_SOURCE_HEART],frames,render_at);
-                sound_render(pcm,haptic_source[HAPTIC_SOURCE_EVENT],frames,rumble_on?strength/2.6f:0);
-                int foreground_event=(damage_at && now>=damage_at && now-damage_at<260000000ull) ||
-                    (guard_contact_feedback.result==2 && guard_contact_feedback.impact_at && now>=guard_contact_feedback.impact_at && now-guard_contact_feedback.impact_at<160000000ull);
-                for(int i=0;i<frames;i++){
-                    float target=foreground_event?.4f:1,step=.6f/(48000.f*(foreground_event?.005f:.1f));
-                    background_gain=background_gain>target?fmaxf(target,background_gain-step):fminf(target,background_gain+step);
-                    for(int side=0;side<2;side++){
-                        float value=0;
-                        for(int s=0;s<HAPTIC_SOURCE_COUNT;s++){
-                            float duck=(s==HAPTIC_SOURCE_GLIDE||s==HAPTIC_SOURCE_VEHICLE)?background_gain:1;
-                            value+=haptic_source[s][4*i+2+side]*haptic_group[haptic_group_of[s]]*duck;
-                        }
-                        pcm[4*i+2+side]+=value;
-                    }
-                }
-                haptic_mix_process(&haptic_mix,pcm,frames);
-                for(int s=0;s<HAPTIC_SOURCE_COUNT;s++){
-                    double energy=0;
-                    for(int i=0;i<frames;i++)for(int side=0;side<2;side++){
-                        float value=haptic_source[s][4*i+2+side]*haptic_group[haptic_group_of[s]];energy+=value*value;
-                    }
-                    haptic_rms_sum[s]+=sqrt(energy/((double)frames*2));haptic_rms_count++;
-                }
-                for(int i=0;i<frames;i++)for(int side=0;side<2;side++)haptic_peak[side]=fmaxf(haptic_peak[side],fabsf(pcm[4*i+2+side]));
-                if(glide_feedback.active){
-                    float band_min=fminf(fminf(haptic_mix.limiter[0][0].gain,haptic_mix.limiter[0][1].gain),
-                                         fminf(haptic_mix.limiter[1][0].gain,haptic_mix.limiter[1][1].gain));
-                    for(int i=0;i<frames;i++)for(int side=0;side<2;side++){
-                        double value=haptic_source[HAPTIC_SOURCE_GLIDE][4*i+2+side]*haptic_group[HAPTIC_GROUP_BACKGROUND]*background_gain;
-                        glide_raw_energy[side]+=value*value;glide_output_energy[side]+=value*value;
-                    }
-                    glide_pcm_frames+=(uint64_t)frames;glide_limiter_min=fminf(glide_limiter_min,band_min);
-                }
+                render_output_block(pcm,frames,now,render_at,world,strength,curve,rumble_on,bow,charge_valid,charge,game_has_input);
                 if (SDL_PutAudioStreamData(audio,pcm,frames*16)) audio_frames+=(uint64_t)frames;
             }
+        }
+    } else if (bt_hid) {
+        // Bluetooth has no SDL audio endpoint: pace 512-frame (10.667 ms) blocks off the game tick.
+        if (now > bt_render_at + BT_LAG_RESET_NS) {
+            bt_skipped_blocks += (now - bt_render_at) / BT_BLOCK_NS;
+            bt_render_at = now;
+        }
+        int blocks = 0;
+        while (now >= bt_render_at && blocks < BT_MAX_BLOCKS_PER_TICK) {
+            float pcm[DS_BT_BLOCK_FRAMES * 4];
+            render_output_block(pcm, DS_BT_BLOCK_FRAMES, now, bt_render_at, world, strength, curve, rumble_on,
+                                bow, charge_valid, charge, game_has_input);
+            if (ds_bt_stream_send(&bt_stream, pcm, DS_BT_BLOCK_FRAMES) != 0) {
+                bt_write_errors++;
+                if (now >= bt_write_warn_at) {
+                    bt_write_warn_at = now + 5000000000ull;
+                    rt_log("dualsense Bluetooth audio: HID report write failed; closing and reopening the HID path");
+                }
+                close_bluetooth_output(0);
+                bt_next_open = now + 500000000ull;
+                break;
+            }
+            audio_frames += DS_BT_BLOCK_FRAMES;
+            bt_reports_sent++;
+            bt_render_at += BT_BLOCK_NS;
+            blocks++;
         }
     }
     ReleaseSRWLockExclusive(&output_lock);
@@ -693,7 +829,7 @@ void ds_native_tick(SDL_Gamepad *p, int game_has_input) {
 
 int ds_native_owns(SDL_Gamepad *p) {
     AcquireSRWLockShared(&output_lock);
-    int owns = audio && owner == p && !shutdown_started;
+    int owns = (audio || bt_hid) && owner == p && !shutdown_started;
     ReleaseSRWLockShared(&output_lock);
     return owns;
 }
@@ -703,7 +839,7 @@ void ds_native_detach(SDL_Gamepad *p) {
     if (p == owner) {
         release_output();
         if (audio) SDL_DestroyAudioStream(audio);
-        audio=NULL; owner=NULL; next_open=0;
+        audio=NULL; owner=NULL; attached_mode=-1; bt_warned=0; next_open=0;
         if (audio_ref) SDL_QuitSubSystem(SDL_INIT_AUDIO);
         audio_ref=0;
     }
@@ -714,11 +850,12 @@ void ds_native_shutdown(void) {
     AcquireSRWLockExclusive(&output_lock);
     if(shutdown_started){ReleaseSRWLockExclusive(&output_lock);return;}
     shutdown_started=1;
-    if(owner)rt_log("dualsense native: exit: %llu accepted effect reports, %llu USB frames, %llu nonzero original speaker frames",
-                   (unsigned long long)effect_packets,(unsigned long long)audio_frames,(unsigned long long)speaker_frames);
+    if(owner)rt_log("dualsense native: exit: %llu accepted effect reports, %llu audio stream frames, %llu nonzero original speaker frames; Bluetooth %llu blocks, %llu write errors, %llu skipped",
+                   (unsigned long long)effect_packets,(unsigned long long)audio_frames,(unsigned long long)speaker_frames,
+                   (unsigned long long)bt_reports_sent,(unsigned long long)bt_write_errors,(unsigned long long)bt_skipped_blocks);
     release_output();
     if (audio) SDL_DestroyAudioStream(audio);
-    audio=NULL; owner=NULL;
+    audio=NULL; owner=NULL; attached_mode=-1;
     if (audio_ref) SDL_QuitSubSystem(SDL_INIT_AUDIO);
     audio_ref=0;
     ReleaseSRWLockExclusive(&output_lock);
