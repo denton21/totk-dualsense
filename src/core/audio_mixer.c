@@ -57,7 +57,11 @@ typedef struct Mixer {
     float *buf; int nbuf, frame;
     int *offset;                                   // first mix buffer of each mix id
     SplitInfo *split; int nsplit; SplitDest *dest; int ndest;
-    SDL_AudioStream *stream; int device_ok, rate;
+    SDL_AudioStream *stream; int device_ok;
+#ifdef DS_RUNTIME_060
+    int audio_init;                                // Recomp 0.6.0: added before rate, shifting later fields by 8 bytes
+#endif
+    int rate;
 #ifdef DS_RUNTIME_051
     SDL_AudioDeviceID open_id, failed_id;
     PlatThread *worker; PlatEvent wake;
@@ -77,6 +81,11 @@ typedef struct Mixer {
     double level_sum, level_peak; uint64_t level_count, level_frames; int first_sound_logged;
     int prefill;                                   // render blocks
 } Mixer;
+#if defined(DS_RUNTIME_051) && defined(DS_RUNTIME_060)
+_Static_assert(sizeof(Mixer)==0x6d168,"Recomp 0.6.x Mixer layout");
+#elif defined(DS_RUNTIME_051)
+_Static_assert(sizeof(Mixer)==0x6d160,"Recomp 0.5.x Mixer layout");
+#endif
 
 static _Atomic float device_volume = 1.0f;
 

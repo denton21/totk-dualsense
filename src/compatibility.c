@@ -8,6 +8,7 @@
 #include "host_profile.h"
 
 uint32_t ds_resolved[DS_NAME_COUNT];
+uint32_t ds_active_runtime_layout = DS_RUNTIME_LAYOUT_030;
 typedef struct {uint32_t rva,next;} Address;
 typedef struct {
     HANDLE file,mapping;
@@ -236,6 +237,7 @@ int ds_compat_resolve(const wchar_t *path,uintptr_t image,char *reason,size_t ca
         const DsProfileSet *set=&ds_profile_sets[s];
         if(!check_set(&v,set,resolved,scratch,reason,capacity))continue;
         memcpy(ds_resolved,resolved,sizeof ds_resolved);
+        ds_active_runtime_layout=set->layout;
         snprintf(reason,capacity,"Symbol lookup and all %u ABI profiles verified for runtime %s; executable SHA is not used.",
                  (unsigned)set->count,set->label && set->label[0]?set->label:set->runtime_commit);
         ok=1;break;

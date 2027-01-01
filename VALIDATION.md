@@ -1,3 +1,14 @@
+# Проверка 5.2.0
+
+- DLL и `version.dll` собраны LLVM/заголовками из TotK Setup 0.6.0 на Windows x64; одна DLL содержит ABI-профили 0.5.1 (`889da4e742729f9d810d0e6cafd20884b11e566b`), 0.5.3 (`63570a36`) и 0.6.0 (`934ff4c19b4528fafbc28ec4450c73358105d934`).
+- Профиль 0.6.0 сгенерирован из установленного `totk.exe` (SHA-256 `17cdcdf8fbf79679fedefccdde4b26606eece2b2197fe592ebb8f70f601e07c6`, runtime 0.6.0+934ff4c1, игра 1.4.3): 40 ABI-профилей, 470 имён символов.
+- Раскладка `Mixer` 0.6.0 отличается от 0.5.x одним полем `int audio_init` после `device_ok` (размер структуры 0x6d168 против 0x6d160, поля после `rate` сдвинуты на 8 байт). Сборка 5.2.0 компилирует отдельные копии микшера для 0.5.x и 0.6.x и выбирает нужную по выбранному ABI-профилю; статические проверки размеров встроены в `audio_mixer.c`.
+- Прошли 21 тест ядра, проверки каталога LF/CRLF/неверной схемы и 16 PE/COFF-сценариев, включая выбор второго набора профилей и выбор раскладки 0.6.
+- Установлено в `D:\Games\Zelda60` (runtime 0.6.0) и `D:\Games\Zelda53` (runtime 0.5.3). В логе мода на 0.6.0: `Zelda DualSense 5.2.0 standalone loader`, `Symbol lookup and all 40 ABI profiles verified for runtime 0.6.0; executable SHA is not used.`, `ACTIVE: symbols and ABI verified; 12 game hooks + 2 SDL import hooks. No executable or SDL file replaced.` На 0.5.3 — аналогичные строки с `runtime 0.5.3`.
+- В игровом прогоне на 0.6.0 с подключённым DualSense по USB зафиксированы `input: gamepad "DualSense Wireless Controller" 054c:0ce6`, `dualsense native: 4-channel USB stream ready`, ненулевые уровни динамика (`speaker peak 0.5264`) и тактильности (`haptics L 0.1466 R 0.2094`), 37682 ненулевых кадра динамика и 22 принятых пакета эффектов; крашей и ошибок загрузки мода нет.
+- Файлы игры не изменялись: `Zelda60\totk.exe` — `17cdcdf8fbf79679fedefccdde4b26606eece2b2197fe592ebb8f70f601e07c6`, `Zelda60\SDL3.dll` — `66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40`, `Zelda60\totk.ini` — `e1ec534da231c070c6f55e270a807bae8573bf7c80afcf586b88fad1f1895f43`; `Zelda53\totk.exe` — `3115e08293cd6ce50700346267a30b283b59f29a02b93e6ab2fb8dce59e7d924`, `Zelda53\SDL3.dll` — `66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40`, `Zelda53\totk.ini` — `f44b5da1f5f592edcfaab5421b4bbdb95d1cead081a79b090d8ba9cc0977b251`.
+- Полный физический прогон ощущений DualSense на 0.6.0 и Bluetooth-паритет остаются за пользователем; в этой среде проверен программный вывод.
+
 # Проверка 5.1.0
 
 - DLL и `version.dll` собраны LLVM/заголовками из TotK Setup 0.5.3 на Windows x64; одна DLL содержит ABI-профили 0.5.1 (`889da4e742729f9d810d0e6cafd20884b11e566b`) и 0.5.3 (`63570a36`).

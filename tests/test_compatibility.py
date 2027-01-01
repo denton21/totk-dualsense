@@ -14,7 +14,7 @@ from make_profile import emit
 def profile():
     poll=b'\xe8'+b'\0'*4+b'\x48\x8b\x05'+b'\0'*4+b'\xc3'
     audio=b'\xf3\x0f\x10\x05'+b'\0'*4+b'\xc3'
-    return {'names':['poll_merged','pad','audio_mixer_render','rt_game_version','helper'],'profiles':[
+    return {'runtime_layout':'0.5','names':['poll_merged','pad','audio_mixer_render','rt_game_version','helper'],'profiles':[
         {'name':'poll_merged','kind':'function','size':len(poll),'hash':hashlib.sha256(poll).hexdigest(),
          'refs':[{'offset':1,'end':5,'kind':'symbol','symbol':4,'addend':0},
                  {'offset':8,'end':12,'kind':'symbol','symbol':1,'addend':0}]},
@@ -75,8 +75,8 @@ def main():
         if not expected and 'REJECTED:' not in result.stdout:raise AssertionError(name)
     # Several reviewed runtimes in one DLL: a broken first set must not hide the matching second one.
     wrong=copy.deepcopy(profile());right=copy.deepcopy(profile())
-    wrong['label']='wrong';wrong['runtime_commit']='wrong'
-    right['label']='right';right['runtime_commit']='right'
+    wrong['label']='wrong';wrong['runtime_commit']='wrong';wrong['runtime_layout']='0.5'
+    right['label']='right';right['runtime_commit']='right';right['runtime_layout']='0.6'
     for entry in wrong['profiles']:
         if entry['name']=='poll_merged':entry['hash']='00'*32
     emit([wrong,right],out/'host_profile.h')
@@ -87,7 +87,7 @@ def main():
         path=out/(name+'.bin');path.write_bytes(data)
         result=subprocess.run([str(multi),str(path)],text=True,capture_output=True)
         if result.returncode!=(0 if expected else 1):raise AssertionError((name,result.returncode,result.stdout,result.stderr))
-        if expected and 'runtime right' not in result.stdout:raise AssertionError(('selected wrong set',result.stdout))
-    print(f'PASS: {len(cases)} PE/COFF cases; relocated code/data, wrong calls/globals/constants, malformed and stripped images; multi-profile selection.')
+        if expected and ('runtime right' not in result.stdout or 'layout=2' not in result.stdout):raise AssertionError(('selected wrong set',result.stdout))
+    print(f'PASS: {len(cases)} PE/COFF cases; relocated code/data, wrong calls/globals/constants, malformed and stripped images; multi-profile selection and layout selection.')
 
 if __name__=='__main__':main()

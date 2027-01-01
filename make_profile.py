@@ -14,10 +14,12 @@ from pe_profile import PE
 
 REFERENCE_SHA='fcf9acd58d940c6c70a0ade0c77075470267ee24ccd9170757a2b360e23d5aeb'
 REFERENCE_RUNTIME='ab1dee5bdb9089399b2000880eaa8f702a846f89'
-# Runtime layout family: the audio mixer structure differs between 0.3 and 0.5.
+# Runtime layout family: the audio mixer structure differs between 0.3, 0.5 and 0.6.
 KNOWN_LAYOUTS={'ab1dee5bdb9089399b2000880eaa8f702a846f89':'0.3',
                '889da4e742729f9d810d0e6cafd20884b11e566b':'0.5',
-               'a08476d1d70f9b88148bf60b630d14201d849fcb':'0.5'}
+               'a08476d1d70f9b88148bf60b630d14201d849fcb':'0.5',
+               '934ff4c19b4528fafbc28ec4450c73358105d934':'0.6'}
+LAYOUT_CODES={'0.3':0,'0.5':1,'0.6':2}
 DATA={'pad':8,'g_block':4,'g_menu':4,'vib_allowed':4,'rt_game_version':4}
 
 def profile_symbol(pe,name):
@@ -143,7 +145,10 @@ def emit(profiles,out):
             rows.append('{%d,%d,%d,%d,%d,{%s}}' % (name_id(entry['name']),entry['size'],
                 {'function':1,'data':2,'constant':3}[entry['kind']],start,len(refs)-start,
                 ','.join('0x'+digest[i:i+2] for i in range(0,64,2))))
-        sets.append('{%s,%s,%d,%d}' % (json.dumps(profile.get('label','')),json.dumps(profile.get('runtime_commit','')),first,len(rows)-first))
+        layout=profile.get('runtime_layout','0.3')
+        if layout not in LAYOUT_CODES:raise ValueError(f'Unknown runtime layout: {layout}')
+        sets.append('{%s,%s,%d,%d,%d}' % (json.dumps(profile.get('label','')),json.dumps(profile.get('runtime_commit','')),
+                     LAYOUT_CODES[layout],first,len(rows)-first))
     text='#pragma once\n#include "compatibility.h"\n'
     text+='enum {'+','.join(f'DS_SYM_{name}={name_id(name)}' for name in primary)+'};\n'
     text+=f'enum {{ DS_NAME_COUNT = {len(names)} }};\n'
@@ -154,7 +159,7 @@ def emit(profiles,out):
     text+='static const char *const ds_names[]={'+','.join(json.dumps(n) for n in names)+'};\n'
     text+='static const DsReference ds_refs[]={\n'+',\n'.join(refs)+'\n};\n'
     text+='static const DsProfile ds_profiles[]={\n'+',\n'.join(rows)+'\n};\n'
-    text+='typedef struct { const char *label; const char *runtime_commit; uint32_t first, count; } DsProfileSet;\n'
+    text+='typedef struct { const char *label; const char *runtime_commit; uint32_t layout, first, count; } DsProfileSet;\n'
     text+='static const DsProfileSet ds_profile_sets[]={\n'+',\n'.join(sets)+'\n};\n'
     text+=f'#define DS_PROFILE_SET_COUNT {len(sets)}\n'
     out.write_text(text,encoding='ascii')
@@ -162,7 +167,7 @@ def emit(profiles,out):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--reference',required=True,type=Path);p.add_argument('--llvm',required=True,type=Path)
     p.add_argument('--reference-sha256',default=REFERENCE_SHA);p.add_argument('--runtime-commit',default=REFERENCE_RUNTIME)
-    p.add_argument('--label',default='');p.add_argument('--runtime-layout',choices=['0.3','0.5'],default=None)
+    p.add_argument('--label',default='');p.add_argument('--runtime-layout',choices=['0.3','0.5','0.6'],default=None)
     p.add_argument('--old-header',type=Path);p.add_argument('--names-from',type=Path,help='Existing profile JSON to take the symbol names from')
     p.add_argument('--out',required=True,type=Path);a=p.parse_args()
     if a.names_from:names=json.loads(a.names_from.read_text(encoding='utf-8'))['names']
